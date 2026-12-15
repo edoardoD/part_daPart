@@ -6,6 +6,8 @@
 .gradle/
 build/
 **/build/
+bin/
+**/bin/
 !gradle/wrapper/gradle-wrapper.jar
 .kotlin/
 kotlin-js-store/
