@@ -1,0 +1,67 @@
+# ==============================================================================
+# Officina Platform — .gitignore (KMP / Compose Desktop / Gradle / SQLite / LAN)
+# ==============================================================================
+
+# Gradle
+.gradle/
+build/
+**/build/
+!gradle/wrapper/gradle-wrapper.jar
+.kotlin/
+kotlin-js-store/
+
+# IDE & Editors
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Java / JVM
+*.class
+*.jar
+!gradle/wrapper/gradle-wrapper.jar
+*.war
+*.ear
+hs_err_pid*.log
+replay_pid*.log
+*.hprof
+
+# Local Databases (SQLite Embryo / Machine-Engine) & Local CAS Vault
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.sqlite-shm
+*.sqlite-wal
+local-vault/
+vault-data/
+data/
+
+# Secrets, Environment Variables & Licensing Private Keys
+.env
+.env.*
+!.env.example
+local.properties
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore
+*.lic
+secrets/
+
+# Windows Packaging / Logs
+*.msi
+*.exe
+logs/
+*.log
