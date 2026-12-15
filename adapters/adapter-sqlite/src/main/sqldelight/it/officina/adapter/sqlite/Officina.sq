@@ -1,0 +1,422 @@
+CREATE TABLE machine_entity (
+    id TEXT NOT NULL PRIMARY KEY,
+    manufacturer_and_model TEXT NOT NULL,
+    protocol TEXT NOT NULL,
+    hourly_cost_eur REAL NOT NULL,
+    historized_product_count INTEGER NOT NULL,
+    worker_status TEXT NOT NULL,
+    status_detail TEXT NOT NULL,
+    queue_summary TEXT NOT NULL,
+    endpoint_path TEXT NOT NULL
+);
+
+CREATE INDEX idx_machine_status ON machine_entity(worker_status);
+CREATE INDEX idx_machine_protocol ON machine_entity(protocol);
+
+CREATE TABLE product_entity (
+    code TEXT NOT NULL PRIMARY KEY,
+    machine_id TEXT NOT NULL,
+    description TEXT NOT NULL,
+    raw_material TEXT NOT NULL,
+    agreed_price_eur REAL NOT NULL,
+    cycle_name TEXT NOT NULL,
+    setup_count INTEGER NOT NULL,
+    setup_range_label TEXT NOT NULL,
+    primary_program_name TEXT NOT NULL,
+    last_saved_label TEXT NOT NULL,
+    badge_status TEXT NOT NULL,
+    primary_photo_root_id TEXT,
+    primary_photo_logical_path TEXT,
+    primary_photo_object_key TEXT,
+    primary_photo_sha256 TEXT,
+    primary_photo_byte_size INTEGER,
+    modified_on_cnc_timestamp TEXT
+);
+
+CREATE INDEX idx_product_machine ON product_entity(machine_id);
+
+CREATE TABLE setup_entity (
+    id TEXT NOT NULL PRIMARY KEY,
+    product_code TEXT NOT NULL,
+    machine_id TEXT NOT NULL,
+    cycle_name TEXT NOT NULL,
+    phase_code TEXT NOT NULL,
+    axis_origin TEXT NOT NULL,
+    name TEXT NOT NULL,
+    estimated_minutes INTEGER NOT NULL,
+    instructions_file_name TEXT NOT NULL,
+    instructions_markdown TEXT NOT NULL,
+    instructions_approved INTEGER NOT NULL,
+    part_program_name TEXT NOT NULL,
+    latest_revision_number INTEGER NOT NULL,
+    latest_revision_sha256 TEXT NOT NULL,
+    latest_revision_updated_at TEXT NOT NULL,
+    photo_count INTEGER NOT NULL,
+    assigned_tool_count INTEGER NOT NULL,
+    sort_order INTEGER NOT NULL
+);
+
+CREATE INDEX idx_setup_product ON setup_entity(product_code, sort_order);
+
+CREATE TABLE setup_photo_entity (
+    id TEXT NOT NULL PRIMARY KEY,
+    setup_id TEXT NOT NULL,
+    caption TEXT NOT NULL,
+    storage_root_id TEXT NOT NULL,
+    logical_relative_path TEXT NOT NULL,
+    physical_object_key TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    byte_size INTEGER NOT NULL,
+    sort_order INTEGER NOT NULL
+);
+
+CREATE INDEX idx_photo_setup ON setup_photo_entity(setup_id, sort_order);
+
+CREATE TABLE part_program_revision_entity (
+    id TEXT NOT NULL PRIMARY KEY,
+    setup_id TEXT NOT NULL,
+    file_name TEXT NOT NULL,
+    revision_number INTEGER NOT NULL,
+    base_revision_id TEXT,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    storage_root_id TEXT NOT NULL,
+    logical_relative_path TEXT NOT NULL,
+    physical_object_key TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    byte_size INTEGER NOT NULL,
+    content_preview TEXT NOT NULL,
+    updated_at_label TEXT NOT NULL,
+    has_conflict INTEGER NOT NULL
+);
+
+CREATE INDEX idx_revision_setup ON part_program_revision_entity(setup_id, revision_number DESC);
+
+CREATE TABLE mod_tooling_item (
+    id TEXT NOT NULL PRIMARY KEY,
+    company_serial TEXT NOT NULL UNIQUE,
+    catalog_code TEXT NOT NULL,
+    model_and_brand TEXT NOT NULL,
+    category TEXT NOT NULL,
+    technical_params TEXT NOT NULL,
+    usage_status TEXT NOT NULL,
+    assigned_setup_label TEXT NOT NULL,
+    mounting_position TEXT NOT NULL,
+    low_stock_spare_count INTEGER NOT NULL,
+    exploded_root_id TEXT,
+    exploded_logical_path TEXT,
+    exploded_object_key TEXT,
+    exploded_sha256 TEXT,
+    exploded_byte_size INTEGER,
+    exploded_title TEXT NOT NULL
+);
+
+CREATE TABLE mod_tooling_setup_assignment (
+    setup_id TEXT NOT NULL,
+    tool_id TEXT NOT NULL,
+    PRIMARY KEY (setup_id, tool_id)
+);
+
+CREATE TABLE mod_spare_parts_item (
+    id TEXT NOT NULL PRIMARY KEY,
+    tool_id TEXT NOT NULL,
+    exploded_position INTEGER NOT NULL,
+    part_code TEXT NOT NULL,
+    description TEXT NOT NULL,
+    category TEXT NOT NULL,
+    unit_cost_eur REAL NOT NULL,
+    required_per_tool INTEGER NOT NULL,
+    available_quantity INTEGER NOT NULL,
+    min_stock INTEGER NOT NULL
+);
+
+CREATE INDEX idx_spare_tool ON mod_spare_parts_item(tool_id, exploded_position);
+
+CREATE TABLE license_certificate_entity (
+    id INTEGER NOT NULL PRIMARY KEY,
+    product_key TEXT NOT NULL,
+    status TEXT NOT NULL,
+    plan_name TEXT NOT NULL,
+    signature_algorithm TEXT NOT NULL,
+    signature_verified INTEGER NOT NULL,
+    anti_rollback_clock_ok INTEGER NOT NULL,
+    expires_at_label TEXT NOT NULL,
+    assigned_machines INTEGER NOT NULL,
+    max_machines INTEGER NOT NULL,
+    request_code TEXT NOT NULL,
+    full_request_code TEXT NOT NULL,
+    modules_json TEXT NOT NULL,
+    last_synced_label TEXT NOT NULL,
+    last_verified_epoch_ms INTEGER NOT NULL
+);
+
+CREATE TABLE device_lease_entity (
+    station_id TEXT NOT NULL PRIMARY KEY,
+    machine_id TEXT NOT NULL,
+    machine_label TEXT NOT NULL,
+    lan_ip TEXT NOT NULL,
+    sync_status TEXT NOT NULL,
+    lease_expires_label TEXT NOT NULL,
+    remaining_days INTEGER NOT NULL
+);
+
+-- Machine queries (cursor-paginated)
+countMachinesFiltered:
+SELECT COUNT(*) FROM machine_entity
+WHERE (:query = '' OR lower(id) LIKE '%' || lower(:query) || '%' OR lower(manufacturer_and_model) LIKE '%' || lower(:query) || '%' OR lower(protocol) LIKE '%' || lower(:query) || '%' OR lower(queue_summary) LIKE '%' || lower(:query) || '%')
+  AND (:status = '' OR worker_status = :status OR (:includeError = 1 AND :status = 'OFFLINE' AND worker_status = 'ERROR'))
+  AND (:protocol = '' OR protocol = :protocol);
+
+selectMachinesPage:
+SELECT
+    m.id,
+    m.manufacturer_and_model,
+    m.protocol,
+    m.hourly_cost_eur,
+    (SELECT COUNT(*) FROM product_entity p WHERE p.machine_id = m.id) AS actual_product_count,
+    m.worker_status,
+    m.status_detail,
+    m.queue_summary,
+    m.endpoint_path
+FROM machine_entity m
+WHERE (:query = '' OR lower(m.id) LIKE '%' || lower(:query) || '%' OR lower(m.manufacturer_and_model) LIKE '%' || lower(:query) || '%' OR lower(m.protocol) LIKE '%' || lower(:query) || '%' OR lower(m.queue_summary) LIKE '%' || lower(:query) || '%')
+  AND (:status = '' OR m.worker_status = :status OR (:includeError = 1 AND :status = 'OFFLINE' AND m.worker_status = 'ERROR'))
+  AND (:protocol = '' OR m.protocol = :protocol)
+ORDER BY m.id ASC
+LIMIT :limit OFFSET :offset;
+
+selectMachineById:
+SELECT
+    m.id,
+    m.manufacturer_and_model,
+    m.protocol,
+    m.hourly_cost_eur,
+    (SELECT COUNT(*) FROM product_entity p WHERE p.machine_id = m.id) AS actual_product_count,
+    m.worker_status,
+    m.status_detail,
+    m.queue_summary,
+    m.endpoint_path
+FROM machine_entity m
+WHERE m.id = :id;
+
+countMachinesByStatus:
+SELECT worker_status, COUNT(*) AS cnt FROM machine_entity GROUP BY worker_status;
+
+upsertMachine:
+INSERT OR REPLACE INTO machine_entity(
+    id, manufacturer_and_model, protocol, hourly_cost_eur, historized_product_count,
+    worker_status, status_detail, queue_summary, endpoint_path
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+-- Product queries (cursor-paginated)
+countProductsByMachine:
+SELECT COUNT(*) FROM product_entity
+WHERE machine_id = :machineId
+  AND (:query = '' OR lower(code) LIKE '%' || lower(:query) || '%' OR lower(description) LIKE '%' || lower(:query) || '%' OR lower(primary_program_name) LIKE '%' || lower(:query) || '%')
+  AND (:onlyWithPhotos = 0 OR primary_photo_object_key IS NOT NULL)
+  AND (:onlyModified = 0 OR badge_status = 'MODIFIED_ON_CNC');
+
+selectProductsByMachinePage:
+SELECT * FROM product_entity
+WHERE machine_id = :machineId
+  AND (:query = '' OR lower(code) LIKE '%' || lower(:query) || '%' OR lower(description) LIKE '%' || lower(:query) || '%' OR lower(primary_program_name) LIKE '%' || lower(:query) || '%')
+  AND (:onlyWithPhotos = 0 OR primary_photo_object_key IS NOT NULL)
+  AND (:onlyModified = 0 OR badge_status = 'MODIFIED_ON_CNC')
+ORDER BY rowid ASC
+LIMIT :limit OFFSET :offset;
+
+selectProductByCode:
+SELECT * FROM product_entity WHERE code = :code;
+
+upsertProduct:
+INSERT OR REPLACE INTO product_entity(
+    code, machine_id, description, raw_material, agreed_price_eur, cycle_name,
+    setup_count, setup_range_label, primary_program_name, last_saved_label,
+    badge_status, primary_photo_root_id, primary_photo_logical_path,
+    primary_photo_object_key, primary_photo_sha256, primary_photo_byte_size,
+    modified_on_cnc_timestamp
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+clearProductModifiedFlag:
+UPDATE product_entity
+SET badge_status = 'EQUIPPED', last_saved_label = :savedDateLabel, modified_on_cnc_timestamp = NULL
+WHERE code = :code;
+
+-- Setup queries
+countSetupsByProduct:
+SELECT COUNT(*) FROM setup_entity
+WHERE product_code = :productCode
+  AND (:query = '' OR lower(phase_code) LIKE '%' || lower(:query) || '%' OR lower(axis_origin) LIKE '%' || lower(:query) || '%' OR lower(name) LIKE '%' || lower(:query) || '%' OR lower(part_program_name) LIKE '%' || lower(:query) || '%' OR lower(instructions_file_name) LIKE '%' || lower(:query) || '%');
+
+selectSetupsByProductPage:
+SELECT * FROM setup_entity
+WHERE product_code = :productCode
+  AND (:query = '' OR lower(phase_code) LIKE '%' || lower(:query) || '%' OR lower(axis_origin) LIKE '%' || lower(:query) || '%' OR lower(name) LIKE '%' || lower(:query) || '%' OR lower(part_program_name) LIKE '%' || lower(:query) || '%' OR lower(instructions_file_name) LIKE '%' || lower(:query) || '%')
+ORDER BY sort_order ASC
+LIMIT :limit OFFSET :offset;
+
+selectSetupById:
+SELECT * FROM setup_entity WHERE id = :id;
+
+upsertSetup:
+INSERT OR REPLACE INTO setup_entity(
+    id, product_code, machine_id, cycle_name, phase_code, axis_origin, name,
+    estimated_minutes, instructions_file_name, instructions_markdown, instructions_approved,
+    part_program_name, latest_revision_number, latest_revision_sha256, latest_revision_updated_at,
+    photo_count, assigned_tool_count, sort_order
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+updateSetupInstructions:
+UPDATE setup_entity
+SET instructions_file_name = :fileName, instructions_markdown = :markdown, instructions_approved = 1
+WHERE id = :setupId;
+
+updateSetupPhotoCount:
+UPDATE setup_entity SET photo_count = :photoCount WHERE id = :setupId;
+
+updateSetupAssignedToolCount:
+UPDATE setup_entity SET assigned_tool_count = :toolCount WHERE id = :setupId;
+
+updateSetupLatestRevision:
+UPDATE setup_entity
+SET part_program_name = :fileName,
+    latest_revision_number = :revNumber,
+    latest_revision_sha256 = :sha256,
+    latest_revision_updated_at = :updatedAt
+WHERE id = :setupId;
+
+-- Setup photos
+selectPhotosBySetup:
+SELECT * FROM setup_photo_entity WHERE setup_id = :setupId ORDER BY sort_order ASC;
+
+insertPhoto:
+INSERT OR REPLACE INTO setup_photo_entity(
+    id, setup_id, caption, storage_root_id, logical_relative_path,
+    physical_object_key, sha256, byte_size, sort_order
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+-- Part program revisions
+selectLatestRevisionBySetup:
+SELECT * FROM part_program_revision_entity
+WHERE setup_id = :setupId
+ORDER BY revision_number DESC
+LIMIT 1;
+
+countRevisionsBySetup:
+SELECT COUNT(*) FROM part_program_revision_entity WHERE setup_id = :setupId;
+
+selectRevisionsBySetupPage:
+SELECT * FROM part_program_revision_entity
+WHERE setup_id = :setupId
+ORDER BY revision_number DESC
+LIMIT :limit OFFSET :offset;
+
+insertRevision:
+INSERT OR REPLACE INTO part_program_revision_entity(
+    id, setup_id, file_name, revision_number, base_revision_id, idempotency_key,
+    storage_root_id, logical_relative_path, physical_object_key, sha256, byte_size,
+    content_preview, updated_at_label, has_conflict
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+-- Tooling queries
+countToolsFiltered:
+SELECT COUNT(*) FROM mod_tooling_item
+WHERE (:query = '' OR lower(company_serial) LIKE '%' || lower(:query) || '%' OR lower(catalog_code) LIKE '%' || lower(:query) || '%' OR lower(model_and_brand) LIKE '%' || lower(:query) || '%' OR lower(mounting_position) LIKE '%' || lower(:query) || '%')
+  AND (:category = '' OR category = :category)
+  AND (:onlyLowStock = 0 OR low_stock_spare_count > 0);
+
+selectToolsPage:
+SELECT * FROM mod_tooling_item
+WHERE (:query = '' OR lower(company_serial) LIKE '%' || lower(:query) || '%' OR lower(catalog_code) LIKE '%' || lower(:query) || '%' OR lower(model_and_brand) LIKE '%' || lower(:query) || '%' OR lower(mounting_position) LIKE '%' || lower(:query) || '%')
+  AND (:category = '' OR category = :category)
+  AND (:onlyLowStock = 0 OR low_stock_spare_count > 0)
+ORDER BY rowid ASC
+LIMIT :limit OFFSET :offset;
+
+selectToolById:
+SELECT * FROM mod_tooling_item WHERE id = :id;
+
+upsertTool:
+INSERT OR REPLACE INTO mod_tooling_item(
+    id, company_serial, catalog_code, model_and_brand, category, technical_params,
+    usage_status, assigned_setup_label, mounting_position, low_stock_spare_count,
+    exploded_root_id, exploded_logical_path, exploded_object_key, exploded_sha256,
+    exploded_byte_size, exploded_title
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+updateToolExplodedDiagram:
+UPDATE mod_tooling_item
+SET exploded_root_id = :rootId,
+    exploded_logical_path = :logicalPath,
+    exploded_object_key = :objectKey,
+    exploded_sha256 = :sha256,
+    exploded_byte_size = :byteSize
+WHERE id = :toolId;
+
+updateToolLowStockCount:
+UPDATE mod_tooling_item
+SET low_stock_spare_count = (
+    SELECT COUNT(*) FROM mod_spare_parts_item
+    WHERE tool_id = :toolId AND available_quantity < min_stock
+)
+WHERE id = :toolId;
+
+selectAssignedToolIdsForSetup:
+SELECT tool_id FROM mod_tooling_setup_assignment WHERE setup_id = :setupId;
+
+deleteSetupToolAssignments:
+DELETE FROM mod_tooling_setup_assignment WHERE setup_id = :setupId;
+
+insertSetupToolAssignment:
+INSERT OR REPLACE INTO mod_tooling_setup_assignment(setup_id, tool_id) VALUES (?, ?);
+
+-- Spare parts queries
+countSparePartsByTool:
+SELECT COUNT(*) FROM mod_spare_parts_item WHERE tool_id = :toolId;
+
+selectSparePartsByToolPage:
+SELECT * FROM mod_spare_parts_item
+WHERE tool_id = :toolId
+ORDER BY exploded_position ASC
+LIMIT :limit OFFSET :offset;
+
+selectSparePartById:
+SELECT * FROM mod_spare_parts_item WHERE id = :id;
+
+upsertSparePart:
+INSERT OR REPLACE INTO mod_spare_parts_item(
+    id, tool_id, exploded_position, part_code, description, category,
+    unit_cost_eur, required_per_tool, available_quantity, min_stock
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+updateSparePartQty:
+UPDATE mod_spare_parts_item SET available_quantity = :qty WHERE id = :id;
+
+-- Licensing queries
+selectCertificate:
+SELECT * FROM license_certificate_entity WHERE id = 1;
+
+upsertCertificate:
+INSERT OR REPLACE INTO license_certificate_entity(
+    id, product_key, status, plan_name, signature_algorithm, signature_verified,
+    anti_rollback_clock_ok, expires_at_label, assigned_machines, max_machines,
+    request_code, full_request_code, modules_json, last_synced_label, last_verified_epoch_ms
+) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+updateLastVerifiedEpoch:
+UPDATE license_certificate_entity SET last_verified_epoch_ms = :epochMs WHERE id = 1;
+
+countDeviceLeases:
+SELECT COUNT(*) FROM device_lease_entity;
+
+selectDeviceLeasesPage:
+SELECT * FROM device_lease_entity
+ORDER BY station_id ASC
+LIMIT :limit OFFSET :offset;
+
+selectDeviceLeaseById:
+SELECT * FROM device_lease_entity WHERE station_id = :stationId;
+
+upsertDeviceLease:
+INSERT OR REPLACE INTO device_lease_entity(
+    station_id, machine_id, machine_label, lan_ip, sync_status, lease_expires_label, remaining_days
+) VALUES (?, ?, ?, ?, ?, ?, ?);
