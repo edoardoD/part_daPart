@@ -32,7 +32,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Run full verification suite (including Konsist architectural tests)
-        run: ./gradlew check --console=plain
+        run: ./gradlew check --console=plain --stacktrace
 
   bump-and-tag:
     name: Auto-Tag Semantic Version (Conventional Commits)
@@ -116,7 +116,8 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Package ${{ matrix.label }} (${{ needs.bump-and-tag.outputs.version }})
-        run: ./gradlew :app-desktop:${{ matrix.task }} -PappVersion=${{ needs.bump-and-tag.outputs.version }} --console=plain
+        shell: bash
+        run: ./gradlew ":app-desktop:${{ matrix.task }}" "-PappVersion=${{ needs.bump-and-tag.outputs.version }}" --console=plain --stacktrace
 
       - name: Upload ${{ matrix.label }} Artifact
         uses: actions/upload-artifact@v4
