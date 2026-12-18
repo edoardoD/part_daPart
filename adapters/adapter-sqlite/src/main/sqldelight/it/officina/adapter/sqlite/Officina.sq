@@ -207,6 +207,12 @@ INSERT OR REPLACE INTO machine_entity(
     worker_status, status_detail, queue_summary, endpoint_path
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
 
+deleteMachineById:
+DELETE FROM machine_entity WHERE id = :id;
+
+selectProductCodesByMachine:
+SELECT code FROM product_entity WHERE machine_id = :machineId;
+
 -- Product queries (cursor-paginated)
 countProductsByMachine:
 SELECT COUNT(*) FROM product_entity
@@ -240,6 +246,17 @@ clearProductModifiedFlag:
 UPDATE product_entity
 SET badge_status = 'EQUIPPED', last_saved_label = :savedDateLabel, modified_on_cnc_timestamp = NULL
 WHERE code = :code;
+
+deleteProductByCode:
+DELETE FROM product_entity WHERE code = :code;
+
+updateProductSetupSummary:
+UPDATE product_entity
+SET setup_count = :setupCount, setup_range_label = :rangeLabel
+WHERE code = :code;
+
+selectSetupIdsByProduct:
+SELECT id FROM setup_entity WHERE product_code = :productCode;
 
 -- Setup queries
 countSetupsByProduct:
@@ -284,6 +301,9 @@ SET part_program_name = :fileName,
     latest_revision_updated_at = :updatedAt
 WHERE id = :setupId;
 
+deleteSetupById:
+DELETE FROM setup_entity WHERE id = :id;
+
 -- Setup photos
 selectPhotosBySetup:
 SELECT * FROM setup_photo_entity WHERE setup_id = :setupId ORDER BY sort_order ASC;
@@ -293,6 +313,18 @@ INSERT OR REPLACE INTO setup_photo_entity(
     id, setup_id, caption, storage_root_id, logical_relative_path,
     physical_object_key, sha256, byte_size, sort_order
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+deletePhotoById:
+DELETE FROM setup_photo_entity WHERE id = :photoId;
+
+deletePhotosBySetup:
+DELETE FROM setup_photo_entity WHERE setup_id = :setupId;
+
+deleteRevisionsBySetup:
+DELETE FROM part_program_revision_entity WHERE setup_id = :setupId;
+
+deleteCustomerRequestsByProduct:
+DELETE FROM mod_customer_product_request WHERE product_code = :productCode;
 
 -- Part program revisions
 selectLatestRevisionBySetup:
@@ -391,6 +423,9 @@ INSERT OR REPLACE INTO mod_spare_parts_item(
 updateSparePartQty:
 UPDATE mod_spare_parts_item SET available_quantity = :qty WHERE id = :id;
 
+deleteSparePartById:
+DELETE FROM mod_spare_parts_item WHERE id = :id;
+
 -- Licensing queries
 selectCertificate:
 SELECT * FROM license_certificate_entity WHERE id = 1;
@@ -420,3 +455,105 @@ upsertDeviceLease:
 INSERT OR REPLACE INTO device_lease_entity(
     station_id, machine_id, machine_label, lan_ip, sync_status, lease_expires_label, remaining_days
 ) VALUES (?, ?, ?, ?, ?, ?, ?);
+
+-- mod-customers Lego module
+CREATE TABLE mod_customer (
+    id TEXT NOT NULL PRIMARY KEY,
+    name TEXT NOT NULL,
+    location TEXT NOT NULL,
+    vat_number TEXT NOT NULL,
+    type TEXT NOT NULL
+);
+
+CREATE TABLE mod_customer_product_request (
+    customer_id TEXT NOT NULL,
+    product_code TEXT NOT NULL,
+    agreed_price_eur REAL NOT NULL,
+    customer_part_code TEXT NOT NULL,
+    notes TEXT NOT NULL,
+    PRIMARY KEY (customer_id, product_code)
+);
+
+CREATE INDEX idx_customer_req_product ON mod_customer_product_request(product_code);
+
+countCustomersFiltered:
+SELECT COUNT(*) FROM mod_customer
+WHERE (:query = '' OR lower(name) LIKE '%' || lower(:query) || '%' OR lower(location) LIKE '%' || lower(:query) || '%' OR lower(vat_number) LIKE '%' || lower(:query) || '%')
+  AND (:type = '' OR type = :type);
+
+selectCustomersPage:
+SELECT
+    c.id,
+    c.name,
+    c.location,
+    c.vat_number,
+    c.type,
+    (SELECT COUNT(*) FROM mod_customer_product_request r WHERE r.customer_id = c.id) AS requested_product_count
+FROM mod_customer c
+WHERE (:query = '' OR lower(c.name) LIKE '%' || lower(:query) || '%' OR lower(c.location) LIKE '%' || lower(:query) || '%' OR lower(c.vat_number) LIKE '%' || lower(:query) || '%')
+  AND (:type = '' OR c.type = :type)
+ORDER BY CASE WHEN c.type = 'INTERNAL' THEN 0 ELSE 1 END, c.name ASC
+LIMIT :limit OFFSET :offset;
+
+upsertCustomer:
+INSERT OR REPLACE INTO mod_customer(id, name, location, vat_number, type)
+VALUES (?, ?, ?, ?, ?);
+
+countRequestsByProduct:
+SELECT COUNT(*) FROM mod_customer_product_request WHERE product_code = :productCode;
+
+selectRequestsByProductPage:
+SELECT
+    r.customer_id,
+    c.name AS customer_name,
+    c.location AS customer_location,
+    c.type AS customer_type,
+    r.product_code,
+    r.agreed_price_eur,
+    r.customer_part_code,
+    r.notes
+FROM mod_customer_product_request r
+INNER JOIN mod_customer c ON c.id = r.customer_id
+WHERE r.product_code = :productCode
+ORDER BY CASE WHEN c.type = 'INTERNAL' THEN 0 ELSE 1 END, c.name ASC
+LIMIT :limit OFFSET :offset;
+
+upsertProductCustomerRequest:
+INSERT OR REPLACE INTO mod_customer_product_request(
+    customer_id, product_code, agreed_price_eur, customer_part_code, notes
+) VALUES (?, ?, ?, ?, ?);
+
+deleteProductCustomerRequest:
+DELETE FROM mod_customer_product_request
+WHERE customer_id = :customerId AND product_code = :productCode;
+
+countProductDemandSummary:
+SELECT COUNT(*) FROM (
+    SELECT p.code
+    FROM product_entity p
+    LEFT JOIN mod_customer_product_request r ON r.product_code = p.code
+    LEFT JOIN mod_customer c ON c.id = r.customer_id
+    WHERE (:query = '' OR lower(p.code) LIKE '%' || lower(:query) || '%' OR lower(p.description) LIKE '%' || lower(:query) || '%' OR lower(COALESCE(c.name, '')) LIKE '%' || lower(:query) || '%')
+    GROUP BY p.code
+    HAVING (:onlyMultiCustomer = 0 OR COUNT(r.customer_id) >= 2)
+       AND (:onlyInternal = 0 OR MAX(CASE WHEN c.type = 'INTERNAL' THEN 1 ELSE 0 END) = 1)
+);
+
+selectProductDemandSummaryPage:
+SELECT
+    p.code AS product_code,
+    p.machine_id AS machine_id,
+    p.description AS product_description,
+    COUNT(r.customer_id) AS customer_count,
+    COALESCE(SUM(CASE WHEN c.type = 'EXTERNAL' THEN 1 ELSE 0 END), 0) AS external_customer_count,
+    COALESCE(MAX(CASE WHEN c.type = 'INTERNAL' THEN 1 ELSE 0 END), 0) AS has_internal_production,
+    COALESCE(GROUP_CONCAT(c.name, ', '), '') AS customer_names_summary
+FROM product_entity p
+LEFT JOIN mod_customer_product_request r ON r.product_code = p.code
+LEFT JOIN mod_customer c ON c.id = r.customer_id
+WHERE (:query = '' OR lower(p.code) LIKE '%' || lower(:query) || '%' OR lower(p.description) LIKE '%' || lower(:query) || '%' OR lower(COALESCE(c.name, '')) LIKE '%' || lower(:query) || '%')
+GROUP BY p.code
+HAVING (:onlyMultiCustomer = 0 OR COUNT(r.customer_id) >= 2)
+   AND (:onlyInternal = 0 OR MAX(CASE WHEN c.type = 'INTERNAL' THEN 1 ELSE 0 END) = 1)
+ORDER BY customer_count DESC, p.code ASC
+LIMIT :limit OFFSET :offset;

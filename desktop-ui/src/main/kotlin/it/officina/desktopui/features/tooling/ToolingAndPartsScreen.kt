@@ -31,6 +31,7 @@ import it.officina.kernel.api.model.PageRequest
 import it.officina.kernel.api.model.PagedResult
 import it.officina.kernel.api.ports.input.ImagePickerUseCase
 import it.officina.kernel.api.ports.input.PickedAssetStream
+import it.officina.kernel.api.ports.input.SystemClipboardUseCase
 import it.officina.mod.spareparts.SparePartItem
 import it.officina.mod.spareparts.SparePartsUseCases
 import it.officina.mod.tooling.*
@@ -43,6 +44,7 @@ fun ToolingHeader(
     onSearchChange: (String) -> Unit,
     batchMode: Boolean,
     onToggleBatchMode: (Boolean) -> Unit,
+    sparePartsModuleEnabled: Boolean = true,
     onNewToolClick: () -> Unit,
 ) {
     Row(
@@ -50,7 +52,11 @@ fun ToolingHeader(
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Text(
-            text = if (batchMode) "Gestione Attrezzaggio & Strumenti (mod-tooling)" else "Attrezzaggio & Ricambi Strumenti",
+            text = when {
+                batchMode -> "Gestione Distinta Massiva Attrezzi"
+                sparePartsModuleEnabled -> "Lista Attrezzi, Esploso & Ricambi"
+                else -> "Lista Attrezzi"
+            },
             fontSize = 15.5.sp,
             fontWeight = FontWeight.Bold,
             color = OfficinaColors.TextPrimary,
@@ -58,7 +64,11 @@ fun ToolingHeader(
         SearchInputBox(
             value = searchQuery,
             onValueChange = onSearchChange,
-            placeholder = "Cerca matricola strumento, codice catalogo o ricambio... [Ctrl+K]",
+            placeholder = if (sparePartsModuleEnabled) {
+                "Cerca matricola strumento, codice catalogo o ricambio... [Ctrl+K]"
+            } else {
+                "Cerca matricola strumento o codice catalogo... [Ctrl+K]"
+            },
             modifier = Modifier.width(340.dp),
         )
     }
@@ -67,7 +77,7 @@ fun ToolingHeader(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // Mode switcher: Ricambi & Esploso | Distinta Massiva (BatchSpreadsheetGrid)
+        // Mode switcher: Lista / Ricambi & Esploso | Distinta Massiva (BatchSpreadsheetGrid)
         Row(
             modifier = Modifier
                 .clip(RoundedCornerShape(6.dp))
@@ -76,7 +86,7 @@ fun ToolingHeader(
                 .padding(2.dp),
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            ModeTabPill("Ricambi & Esploso", !batchMode) { onToggleBatchMode(false) }
+            ModeTabPill(if (sparePartsModuleEnabled) "Ricambi & Esploso" else "Lista Attrezzi", !batchMode) { onToggleBatchMode(false) }
             ModeTabPill("Distinta Massiva", batchMode) { onToggleBatchMode(true) }
         }
 
@@ -112,8 +122,10 @@ fun ToolingAndPartsScreen(
     toolingUseCases: ToolingUseCases,
     sparePartsUseCases: SparePartsUseCases,
     imagePickerUseCase: ImagePickerUseCase,
+    clipboardUseCase: SystemClipboardUseCase,
     searchQuery: String,
     batchMode: Boolean,
+    sparePartsModuleEnabled: Boolean = true,
     showNewToolDialog: Boolean,
     onDismissNewToolDialog: () -> Unit,
     onToast: (String) -> Unit,
@@ -125,6 +137,8 @@ fun ToolingAndPartsScreen(
     var selectedToolIndex by remember { mutableStateOf(0) }
     var focusedCol by remember { mutableStateOf(0) }
     var spareParts by remember { mutableStateOf<List<SparePartItem>>(emptyList()) }
+    var draftSpareParts by remember { mutableStateOf<List<SparePartItem>>(emptyList()) }
+    var dirtySpareIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     // Batch draft state for `BatchSpreadsheetGrid`
     var draftTools by remember { mutableStateOf<List<ToolItem>>(emptyList()) }
@@ -157,12 +171,15 @@ fun ToolingAndPartsScreen(
 
     val selectedTool = toolsResult.items.getOrNull(selectedToolIndex)
 
-    LaunchedEffect(selectedTool?.id, refreshTick) {
-        spareParts = if (selectedTool != null) {
+    LaunchedEffect(selectedTool?.id, refreshTick, sparePartsModuleEnabled) {
+        val loaded = if (sparePartsModuleEnabled && selectedTool != null) {
             sparePartsUseCases.listSpareParts(selectedTool.id, PageRequest(pageSize = 50)).items
         } else {
             emptyList()
         }
+        spareParts = loaded
+        draftSpareParts = loaded
+        dirtySpareIds = emptySet()
     }
 
     if (batchMode) {
@@ -197,14 +214,55 @@ fun ToolingAndPartsScreen(
             selectedToolIndex = selectedToolIndex,
             focusedCol = focusedCol,
             selectedTool = selectedTool,
-            spareParts = spareParts,
+            spareParts = draftSpareParts,
+            dirtySpareIds = dirtySpareIds,
+            sparePartsModuleEnabled = sparePartsModuleEnabled,
             filterChip = filterChip,
             onFilterChange = { filterChip = it },
             onSelectRow = { r, c -> selectedToolIndex = r; focusedCol = c },
+            onUpdateSpareDraft = { updated ->
+                draftSpareParts = draftSpareParts.map { if (it.id == updated.id) updated else it }
+                dirtySpareIds = dirtySpareIds + updated.id
+            },
+            onDiscardSpareChanges = {
+                draftSpareParts = spareParts
+                dirtySpareIds = emptySet()
+                onToast("Modifiche ricambi annullate.")
+            },
+            onDeleteSparePart = { part ->
+                if (selectedTool != null) {
+                    scope.launch {
+                        runCatching {
+                            sparePartsUseCases.deleteSparePart(part.id, selectedTool.id)
+                        }.onSuccess {
+                            refreshTick++
+                            onToast("Ricambio ${part.partCode} rimosso dalla distinta di ${selectedTool.catalogCode}.")
+                        }.onFailure { err ->
+                            onToast("Errore eliminazione ricambio: ${err.message}")
+                        }
+                    }
+                }
+            },
             onAddSpareClick = { showAddSpareDialog = true },
-            onSaveSpareChanges = { onToast("Modifiche ricambi salvate in SQLite.") },
+            onSaveSpareChanges = {
+                val tool = selectedTool ?: return@MasterDetailToolingView
+                scope.launch {
+                    runCatching {
+                        sparePartsUseCases.saveSparePartsBatch(tool.id, draftSpareParts)
+                    }.onSuccess { saved ->
+                        refreshTick++
+                        onToast("Salvati ${saved.size} componenti di ricambio in SQLite per ${tool.catalogCode}.")
+                    }.onFailure { err ->
+                        onToast("Errore salvataggio ricambi: ${err.message}")
+                    }
+                }
+            },
             onZoomExploded = { showZoomExplodedDialog = true },
             onReplaceExploded = { showReplaceExplodedDialog = true },
+            onCopySpareCode = { code ->
+                clipboardUseCase.copyToClipboard(code)
+                onToast("Codice $code copiato negli appunti.")
+            },
             onToast = onToast,
         )
     }
@@ -225,7 +283,7 @@ fun ToolingAndPartsScreen(
     }
 
     // AlertDialog 2: + Aggiungi Ricambio
-    if (showAddSpareDialog && selectedTool != null) {
+    if (sparePartsModuleEnabled && showAddSpareDialog && selectedTool != null) {
         AddSparePartAlertDialog(
             tool = selectedTool,
             nextPos = (spareParts.maxOfOrNull { it.explodedPosition } ?: 0) + 1,
@@ -242,7 +300,7 @@ fun ToolingAndPartsScreen(
     }
 
     // AlertDialog 3: Zoom Esploso Tecnico
-    if (showZoomExplodedDialog && selectedTool != null) {
+    if (sparePartsModuleEnabled && showZoomExplodedDialog && selectedTool != null) {
         IndustrialAlertDialog(
             title = "Esploso Tecnico Ingrandito — ${selectedTool.explodedDiagramTitle.ifBlank { selectedTool.catalogCode }} (Pos. 1–${spareParts.size})",
             icon = Icons.Outlined.ZoomIn,
@@ -271,7 +329,7 @@ fun ToolingAndPartsScreen(
     }
 
     // AlertDialog 4: Sostituisci Esploso (Upload reale via ImagePickerUseCase -> Vault CAS)
-    if (showReplaceExplodedDialog && selectedTool != null) {
+    if (sparePartsModuleEnabled && showReplaceExplodedDialog && selectedTool != null) {
         var pickedAsset by remember { mutableStateOf<PickedAssetStream?>(null) }
         var uploading by remember { mutableStateOf(false) }
 
@@ -352,13 +410,19 @@ private fun MasterDetailToolingView(
     focusedCol: Int,
     selectedTool: ToolItem?,
     spareParts: List<SparePartItem>,
+    dirtySpareIds: Set<String>,
+    sparePartsModuleEnabled: Boolean,
     filterChip: String,
     onFilterChange: (String) -> Unit,
     onSelectRow: (Int, Int) -> Unit,
+    onUpdateSpareDraft: (SparePartItem) -> Unit,
+    onDiscardSpareChanges: () -> Unit,
+    onDeleteSparePart: (SparePartItem) -> Unit,
     onAddSpareClick: () -> Unit,
     onSaveSpareChanges: () -> Unit,
     onZoomExploded: () -> Unit,
     onReplaceExploded: () -> Unit,
+    onCopySpareCode: (String) -> Unit,
     onToast: (String) -> Unit,
 ) {
     val toolColumns = remember {
@@ -399,11 +463,11 @@ private fun MasterDetailToolingView(
         modifier = Modifier.fillMaxSize().padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Top Half: Strumenti Presenti in Azienda
+        // Top Half: Strumenti Presenti in Azienda (Funzionalità Kernel)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(255.dp)
+                .then(if (sparePartsModuleEnabled) Modifier.height(255.dp) else Modifier.weight(1f))
                 .clip(RoundedCornerShape(8.dp))
                 .background(Color.White)
                 .border(1.dp, OfficinaColors.Border, RoundedCornerShape(8.dp)),
@@ -444,12 +508,152 @@ private fun MasterDetailToolingView(
             )
         }
 
-        // Bottom Half: 58% Left Spare Parts Grid / 42% Right Exploded Diagram
-        Row(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            // Bottom-Left (58%): Parti di Ricambio
+        // Bottom Half: 58% Left Spare Parts Grid / 42% Right Exploded Diagram (Modulo licenziabile mod-spare-parts)
+        if (!sparePartsModuleEnabled) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(OfficinaColors.SurfaceLow)
+                    .border(1.dp, OfficinaColors.OutlineVariant, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Lock,
+                    contentDescription = null,
+                    tint = OfficinaColors.TextSecondary,
+                    modifier = Modifier.size(20.dp),
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Esploso Tecnico & Componenti di Ricambio (mod-spare-parts)",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = OfficinaColors.TextPrimary,
+                    )
+                    Text(
+                        text = "Modulo opzionale non attivo nella licenza corrente. La lista attrezzi e le distinte di piazzamento restano disponibili nel Kernel; attiva il modulo dalla sezione Licenza per sbloccare tavole esplose e ricambi.",
+                        fontSize = 11.5.sp,
+                        color = OfficinaColors.TextSecondary,
+                    )
+                }
+                StatusBadge(
+                    text = "Modulo su Licenza",
+                    fg = OfficinaColors.TextSecondary,
+                    bg = OfficinaColors.SurfaceContainer,
+                    border = OfficinaColors.OutlineVariant,
+                )
+            }
+        } else {
+            Row(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+            // Bottom-Left (58%): Parti di Ricambio (Griglia unificata :ui-grid editabile one-click)
+            var selectedSpareRow by remember(selectedTool?.id) { mutableStateOf(0) }
+            var focusedSpareCol by remember(selectedTool?.id) { mutableStateOf(0) }
+            val sparePagedResult = remember(spareParts) {
+                PagedResult(
+                    items = spareParts,
+                    totalCount = spareParts.size,
+                    offset = 0,
+                    pageSize = spareParts.size.coerceAtLeast(25),
+                )
+            }
+            val spareColumns = remember(dirtySpareIds) {
+                listOf(
+                    GridColumn<SparePartItem>("pos", "Pos. (#)", fixedWidth = 58.dp, sortable = true, sortKey = { it.explodedPosition }) { part, _, _ ->
+                        OneClickEditableTextCell(
+                            value = part.explodedPosition.toString(),
+                            isDirty = part.id in dirtySpareIds,
+                            errorMessage = if (part.explodedPosition < 1) "Pos >= 1" else null,
+                            onValueChange = { txt ->
+                                val parsed = txt.filter { it.isDigit() }.toIntOrNull() ?: 1
+                                onUpdateSpareDraft(part.copy(explodedPosition = parsed))
+                            },
+                            monospace = true,
+                        )
+                    },
+                    GridColumn<SparePartItem>("code", "Codice Ricambio", fixedWidth = 152.dp, sortable = true, sortKey = { it.partCode }) { part, _, _ ->
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxSize()) {
+                            OneClickEditableTextCell(
+                                value = part.partCode,
+                                isDirty = part.id in dirtySpareIds,
+                                errorMessage = if (part.partCode.isBlank()) "Obbligatorio" else null,
+                                onValueChange = { onUpdateSpareDraft(part.copy(partCode = it)) },
+                                monospace = true,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Icon(
+                                imageVector = Icons.Outlined.ContentCopy,
+                                contentDescription = "Copia codice",
+                                tint = OfficinaColors.TextMuted,
+                                modifier = Modifier
+                                    .size(14.dp)
+                                    .clickable { onCopySpareCode(part.partCode) },
+                            )
+                        }
+                    },
+                    GridColumn<SparePartItem>("desc", "Descrizione Parte", weight = 1.5f) { part, _, _ ->
+                        OneClickEditableTextCell(
+                            value = part.description,
+                            isDirty = part.id in dirtySpareIds,
+                            errorMessage = null,
+                            onValueChange = { onUpdateSpareDraft(part.copy(description = it)) },
+                            monospace = false,
+                        )
+                    },
+                    GridColumn<SparePartItem>("req", "Q.tà/Str.", fixedWidth = 68.dp, alignment = GridAlignment.CENTER) { part, _, _ ->
+                        OneClickEditableTextCell(
+                            value = part.requiredPerTool.toString(),
+                            isDirty = part.id in dirtySpareIds,
+                            errorMessage = null,
+                            onValueChange = { txt ->
+                                val parsed = txt.filter { it.isDigit() }.toIntOrNull() ?: 1
+                                onUpdateSpareDraft(part.copy(requiredPerTool = parsed.coerceAtLeast(1)))
+                            },
+                            monospace = true,
+                        )
+                    },
+                    GridColumn<SparePartItem>("avail", "Giacenza", fixedWidth = 74.dp, alignment = GridAlignment.CENTER) { part, _, _ ->
+                        OneClickEditableTextCell(
+                            value = part.availableQuantity.toString(),
+                            isDirty = part.id in dirtySpareIds,
+                            errorMessage = if (part.isLowStock) "Sottoscorta" else null,
+                            onValueChange = { txt ->
+                                val parsed = txt.filter { it.isDigit() }.toIntOrNull() ?: 0
+                                onUpdateSpareDraft(part.copy(availableQuantity = parsed))
+                            },
+                            monospace = true,
+                        )
+                    },
+                    GridColumn<SparePartItem>("min", "Min.", fixedWidth = 58.dp, alignment = GridAlignment.CENTER) { part, _, _ ->
+                        OneClickEditableTextCell(
+                            value = part.minStock.toString(),
+                            isDirty = part.id in dirtySpareIds,
+                            errorMessage = null,
+                            onValueChange = { txt ->
+                                val parsed = txt.filter { it.isDigit() }.toIntOrNull() ?: 0
+                                onUpdateSpareDraft(part.copy(minStock = parsed))
+                            },
+                            monospace = true,
+                        )
+                    },
+                    GridColumn<SparePartItem>("del", "", fixedWidth = 38.dp, alignment = GridAlignment.CENTER) { part, _, _ ->
+                        Icon(
+                            imageVector = Icons.Outlined.DeleteOutline,
+                            contentDescription = "Rimuovi ricambio",
+                            tint = OfficinaColors.DangerFg,
+                            modifier = Modifier
+                                .size(16.dp)
+                                .clickable { onDeleteSparePart(part) },
+                        )
+                    },
+                )
+            }
+
             Column(
                 modifier = Modifier
                     .weight(0.58f)
@@ -466,7 +670,7 @@ private fun MasterDetailToolingView(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(OfficinaColors.Primary))
                         Text(
-                            text = "Parti di Ricambio & Componenti Modificabili — ${selectedTool?.catalogCode ?: "—"}",
+                            text = "Parti di Ricambio & Giacenze — ${selectedTool?.catalogCode ?: "—"}",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             color = OfficinaColors.TextPrimary,
@@ -474,72 +678,37 @@ private fun MasterDetailToolingView(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SecondaryButton("+ Aggiungi Ricambio", icon = Icons.Outlined.Add, height = 28.dp, onClick = onAddSpareClick)
-                        PrimaryButton("Salva Modifiche", icon = Icons.Outlined.Save, height = 28.dp, onClick = onSaveSpareChanges)
-                    }
-                }
-                HorizontalDivider(thickness = 1.dp, color = OfficinaColors.Border)
-
-                // Spare Parts Table Header
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(34.dp)
-                        .background(OfficinaColors.SurfaceHeader)
-                        .padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Pos. (#)", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = OfficinaColors.TextPrimary, modifier = Modifier.width(62.dp))
-                    Text("Codice Ricambio", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = OfficinaColors.TextPrimary, modifier = Modifier.width(180.dp))
-                    Text("Descrizione Parte", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = OfficinaColors.TextPrimary, modifier = Modifier.weight(1f))
-                    Text("Q.tà / Strumento", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = OfficinaColors.TextPrimary, modifier = Modifier.width(105.dp))
-                }
-                HorizontalDivider(thickness = 1.dp, color = OfficinaColors.Border)
-
-                LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    itemsIndexed(spareParts, key = { _, p -> p.id }) { idx, part ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(36.dp)
-                                .background(if (idx % 2 == 1) OfficinaColors.SurfaceSubtle else Color.White)
-                                .padding(horizontal = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = part.explodedPosition.toString(),
-                                fontSize = 12.sp,
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.Bold,
-                                color = OfficinaColors.Primary,
-                                modifier = Modifier.width(62.dp),
-                            )
-                            CopyCodeCell(
-                                code = part.partCode,
-                                onCopied = { onToast("Codice $it copiato negli appunti.") },
-                                modifier = Modifier.width(180.dp).padding(end = 6.dp),
-                            )
-                            Text(
-                                text = part.description,
-                                fontSize = 12.sp,
-                                color = OfficinaColors.TextPrimary,
-                                modifier = Modifier.weight(1f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = part.requiredPerTool.toString(),
-                                fontSize = 12.sp,
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.SemiBold,
-                                color = OfficinaColors.TextPrimary,
-                                modifier = Modifier.width(105.dp),
-                            )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SecondaryButton("+ Aggiungi", icon = Icons.Outlined.Add, height = 28.dp, onClick = onAddSpareClick)
+                        if (dirtySpareIds.isNotEmpty()) {
+                            SecondaryButton("Annulla", height = 28.dp, onClick = onDiscardSpareChanges)
                         }
-                        HorizontalDivider(thickness = 1.dp, color = OfficinaColors.Border.copy(alpha = 0.7f))
+                        PrimaryButton(
+                            text = if (dirtySpareIds.isEmpty()) "Salva Modifiche" else "Salva (${dirtySpareIds.size})",
+                            icon = Icons.Outlined.Save,
+                            height = 28.dp,
+                            enabled = dirtySpareIds.isNotEmpty(),
+                            onClick = onSaveSpareChanges,
+                        )
                     }
                 }
+                HorizontalDivider(thickness = 1.dp, color = OfficinaColors.Border)
+
+                PagedDataGrid(
+                    result = sparePagedResult,
+                    columns = spareColumns,
+                    entityPluralLabel = "ricambi",
+                    rowKey = { it.id },
+                    rowHeight = 36.dp,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    selectedRowIndex = selectedSpareRow.coerceIn(0, (spareParts.size - 1).coerceAtLeast(0)),
+                    focusedColIndex = focusedSpareCol,
+                    pageSizeOptions = listOf(25, 50),
+                    onSelectionChange = { r, c -> selectedSpareRow = r; focusedSpareCol = c },
+                    onNextPage = {},
+                    onPreviousPage = {},
+                    onPageSizeChange = {},
+                )
             }
 
             // Bottom-Right (42%): Esploso Tecnico
@@ -618,6 +787,7 @@ private fun MasterDetailToolingView(
                         }
                     }
                 }
+            }
             }
         }
     }

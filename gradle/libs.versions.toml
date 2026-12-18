@@ -11,6 +11,8 @@ konsist = "0.17.3"
 junit = "5.11.3"
 table-kmp = "1.5.1"
 collections-immutable = "0.3.8"
+jserialcomm = "2.11.0"
+commons-net = "3.11.1"
 
 [libraries]
 kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
@@ -27,6 +29,8 @@ junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "jun
 kotlin-test = { module = "org.jetbrains.kotlin:kotlin-test", version.ref = "kotlin" }
 table-kmp-core = { module = "ua.wwind.table-kmp:table-core", version.ref = "table-kmp" }
 kotlinx-collections-immutable = { module = "org.jetbrains.kotlinx:kotlinx-collections-immutable", version.ref = "collections-immutable" }
+jserialcomm = { module = "com.fazecast:jSerialComm", version.ref = "jserialcomm" }
+commons-net = { module = "commons-net:commons-net", version.ref = "commons-net" }
 
 [plugins]
 kotlin-multiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }

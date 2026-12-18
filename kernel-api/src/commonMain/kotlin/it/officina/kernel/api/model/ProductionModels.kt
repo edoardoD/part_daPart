@@ -141,3 +141,41 @@ data class CncTransferResult(
     val sha256Verified: Boolean,
     val message: String,
 )
+
+@Serializable
+enum class DiscoveredDeviceKind {
+    SERIAL_PORT,
+    NETWORK_ENDPOINT,
+}
+
+@Serializable
+data class DiscoveredCncDevice(
+    val id: String,
+    val displayName: String,
+    val detail: String,
+    val suggestedProtocol: MachineProtocol,
+    val suggestedEndpointPath: String,
+    val kind: DiscoveredDeviceKind,
+)
+
+@Serializable
+data class CncDiscoveryResult(
+    val devices: List<DiscoveredCncDevice>,
+    val scannedSubnet: String? = null,
+    val warnings: List<String> = emptyList(),
+)
+
+@Serializable
+enum class GcodeDiffKind {
+    UNCHANGED,
+    ADDED,
+    REMOVED,
+}
+
+@Serializable
+data class GcodeDiffLine(
+    val kind: GcodeDiffKind,
+    val leftLineNumber: Int?,
+    val rightLineNumber: Int?,
+    val text: String,
+)

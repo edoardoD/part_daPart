@@ -29,8 +29,12 @@ import it.officina.desktopui.theme.*
 import it.officina.kernel.api.licensing.*
 import it.officina.kernel.api.model.PageRequest
 import it.officina.kernel.api.model.PagedResult
+import it.officina.kernel.api.model.RuntimeCapabilities
 import it.officina.kernel.api.model.SyncCursor
+import it.officina.kernel.api.model.WorkspaceEnvironmentMode
+import it.officina.kernel.api.ports.input.FileDialogUseCase
 import it.officina.kernel.api.ports.input.LicenseUseCases
+import it.officina.kernel.api.ports.input.SystemClipboardUseCase
 import it.officina.uigrid.GridAlignment
 import it.officina.uigrid.GridColumn
 import it.officina.uigrid.PagedDataGrid
@@ -38,15 +42,25 @@ import kotlinx.coroutines.launch
 
 @Composable
 fun LicensingHeader(
+    runtimeCapabilities: RuntimeCapabilities = RuntimeCapabilities.STANDALONE_LOCAL,
+    environmentMode: WorkspaceEnvironmentMode = WorkspaceEnvironmentMode.PRODUCTION_WORKSPACE,
     onSyncEcommerceClick: () -> Unit,
 ) {
+    val headerTitle = when {
+        environmentMode == WorkspaceEnvironmentMode.DEMO_SHOWROOM ->
+            "Centro Licenze Ed25519 & Simulatore Moduli Lego (Showroom Demo)"
+        runtimeCapabilities == RuntimeCapabilities.STANDALONE_LOCAL ->
+            "Licenza Officina Ed25519 & Moduli Lego (Postazione Standalone)"
+        else ->
+            "Centro Licenze LAN & Dispositivi Connessi (workshop-server)"
+    }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Icon(Icons.Outlined.VerifiedUser, contentDescription = null, tint = OfficinaColors.Primary, modifier = Modifier.size(20.dp))
         Text(
-            text = "Centro Licenze LAN & Dispositivi Connessi (workshop-server)",
+            text = headerTitle,
             fontSize = 15.5.sp,
             fontWeight = FontWeight.Bold,
             color = OfficinaColors.TextPrimary,
@@ -54,7 +68,7 @@ fun LicensingHeader(
     }
 
     SecondaryButton(
-        text = "Sincronizza ora con E-Commerce",
+        text = "Verifica / Sincronizza Licenza",
         icon = Icons.Outlined.Sync,
         height = 32.dp,
         onClick = onSyncEcommerceClick,
@@ -64,15 +78,20 @@ fun LicensingHeader(
 @Composable
 fun LicensingScreen(
     licenseUseCases: LicenseUseCases,
+    runtimeCapabilities: RuntimeCapabilities,
+    environmentMode: WorkspaceEnvironmentMode,
+    fileDialogUseCase: FileDialogUseCase,
+    clipboardUseCase: SystemClipboardUseCase,
     syncTriggerTick: Int,
     onCertificateUpdated: (LicenseCertificate) -> Unit,
     onToast: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val isDemo = environmentMode == WorkspaceEnvironmentMode.DEMO_SHOWROOM
     var cert by remember { mutableStateOf<LicenseCertificate?>(null) }
-    var activeTab by remember { mutableStateOf("ONLINE") } // ONLINE, OFFLINE
-    var keyInput by remember { mutableStateOf("PART-8K4M-9X2P-44LQ") }
-    var offlinePayload by remember { mutableStateOf("ED25519-OFFLINE-CERT-WS01-2027") }
+    var activeTab by remember { mutableStateOf(if (isDemo) "ONLINE" else "OFFLINE") }
+    var keyInput by remember { mutableStateOf("") }
+    var manualTokenInput by remember { mutableStateOf("") }
     var cursor by remember { mutableStateOf<SyncCursor?>(null) }
     var pageSize by remember { mutableStateOf(6) }
     var refreshTick by remember { mutableStateOf(0) }
@@ -80,7 +99,6 @@ fun LicensingScreen(
     var selectedRow by remember { mutableStateOf(0) }
     var focusedCol by remember { mutableStateOf(0) }
 
-    // Confirmation dialog state
     var confirmTitle by remember { mutableStateOf<String?>(null) }
     var confirmBody by remember { mutableStateOf("") }
     var confirmActionLabel by remember { mutableStateOf("Conferma") }
@@ -90,9 +108,13 @@ fun LicensingScreen(
     LaunchedEffect(cursor, pageSize, refreshTick) {
         val loadedCert = licenseUseCases.getCertificate()
         cert = loadedCert
-        keyInput = loadedCert.productKey
+        if (keyInput.isBlank() || isDemo) {
+            keyInput = loadedCert.productKey
+        }
         onCertificateUpdated(loadedCert)
-        leasesResult = licenseUseCases.listDeviceLeases(PageRequest(cursor = cursor, pageSize = pageSize))
+        if (isDemo || runtimeCapabilities == RuntimeCapabilities.LAN_DISTRIBUTED) {
+            leasesResult = licenseUseCases.listDeviceLeases(PageRequest(cursor = cursor, pageSize = pageSize))
+        }
     }
 
     LaunchedEffect(syncTriggerTick) {
@@ -174,9 +196,68 @@ fun LicensingScreen(
 
     Column(
         modifier = Modifier.fillMaxSize().padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Top Row: 2 Side-by-Side Cards (7 cols + 5 cols)
+        // Mentor / Showroom 1-Click Plan Switcher (strictly isolated to DEMO_SHOWROOM)
+        if (isDemo) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(OfficinaColors.WarningBg)
+                    .border(1.dp, OfficinaColors.WarningBorder, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Simulatore Piani Licenza & Moduli Lego (Showroom Demo — Zero Perdita Dati)",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = OfficinaColors.WarningFg,
+                    )
+                    Text(
+                        text = "Cambia piano in 1 clic per mostrare l'attivazione/disattivazione istantanea di Clienti e Ricambi senza mai cancellare il DB SQLite.",
+                        fontSize = 11.sp,
+                        color = OfficinaColors.TextSecondary,
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DemoLicensePreset.entries.forEach { preset ->
+                        val isCurrent = currentCert.productKey.equals(preset.productKey, ignoreCase = true)
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (isCurrent) OfficinaColors.Primary else Color.White)
+                                .border(
+                                    1.dp,
+                                    if (isCurrent) OfficinaColors.Primary else OfficinaColors.OutlineVariant,
+                                    RoundedCornerShape(6.dp),
+                                )
+                                .clickable {
+                                    scope.launch {
+                                        val res = licenseUseCases.applyDemoPreset(preset)
+                                        res.updatedCertificate?.let { onCertificateUpdated(it) }
+                                        refreshTick++
+                                        onToast(res.message)
+                                    }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = preset.shortBadge,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isCurrent) Color.White else OfficinaColors.TextPrimary,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Top Row: 2 Side-by-Side Cards (58% + 42%)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -200,23 +281,51 @@ fun LicensingScreen(
                     StatusBadge(currentCert.signatureAlgorithm, OfficinaColors.TextSecondary, OfficinaColors.SurfaceLow, OfficinaColors.OutlineVariant, monospace = true)
                 }
 
-                // Green Status Banner
+                // Dynamic Status Banner (ACTIVE / TRIAL / GRACE_PERIOD / EXPIRED / TAMPERED)
+                val (bannerBg, bannerBorder, bannerFg) = when (currentCert.status) {
+                    LicenseStatus.ACTIVE, LicenseStatus.TRIAL ->
+                        Triple(OfficinaColors.SuccessBg, OfficinaColors.SuccessBorder, OfficinaColors.SuccessFg)
+                    LicenseStatus.GRACE_PERIOD ->
+                        Triple(OfficinaColors.WarningBg, OfficinaColors.WarningBorder, OfficinaColors.WarningFg)
+                    LicenseStatus.EXPIRED, LicenseStatus.TAMPERED, LicenseStatus.UNLICENSED ->
+                        Triple(OfficinaColors.DangerBg, OfficinaColors.DangerBorder, OfficinaColors.DangerFg)
+                }
+                val bannerIcon = when (currentCert.status) {
+                    LicenseStatus.ACTIVE, LicenseStatus.TRIAL -> Icons.Outlined.CheckCircle
+                    LicenseStatus.GRACE_PERIOD -> Icons.Outlined.WarningAmber
+                    LicenseStatus.EXPIRED, LicenseStatus.TAMPERED, LicenseStatus.UNLICENSED -> Icons.Outlined.ErrorOutline
+                }
+                val bannerText = when (currentCert.status) {
+                    LicenseStatus.ACTIVE ->
+                        "Licenza ATTIVA (${currentCert.planName}) • Firma Ed25519 OK • Scadenza: ${currentCert.expiresAtLabel}"
+                    LicenseStatus.TRIAL ->
+                        "Periodo di Prova Attivo (${currentCert.planName}) • Scadenza Trial: ${currentCert.expiresAtLabel}"
+                    LicenseStatus.GRACE_PERIOD ->
+                        "Periodo di Grazia (7 giorni) • Licenza scaduta il ${currentCert.expiresAtLabel}: rinnova per evitare il blocco invii CNC"
+                    LicenseStatus.EXPIRED ->
+                        "Licenza SCADUTA (${currentCert.expiresAtLabel}) • Dati protetti in consultazione/backup, nuovi invii TO_CNC sospesi"
+                    LicenseStatus.TAMPERED ->
+                        "ALLARME OROLOGIO / FIRMA (Anti-rollback rilevato) • Ripristina data/ora corretta o importa certificato .lic valido"
+                    LicenseStatus.UNLICENSED ->
+                        "Postazione non attivata • Importa un file .lic firmato Ed25519 o inserisci la Product Key"
+                }
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(6.dp))
-                        .background(OfficinaColors.SuccessBg)
-                        .border(1.dp, OfficinaColors.SuccessBorder, RoundedCornerShape(6.dp))
+                        .background(bannerBg)
+                        .border(1.dp, bannerBorder, RoundedCornerShape(6.dp))
                         .padding(horizontal = 12.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = OfficinaColors.SuccessFg, modifier = Modifier.size(18.dp))
+                    Icon(bannerIcon, contentDescription = null, tint = bannerFg, modifier = Modifier.size(18.dp))
                     Text(
-                        text = "Licenza ${currentCert.status.name} • Firma Ed25519 Verificata • Scadenza: ${currentCert.expiresAtLabel} (Anti-rollback orologio OK)",
-                        fontSize = 12.sp,
+                        text = bannerText,
+                        fontSize = 11.8.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = OfficinaColors.SuccessFg,
+                        color = bannerFg,
                     )
                 }
 
@@ -225,8 +334,8 @@ fun LicensingScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    LicenseTabButton("Attivazione Online (E-Commerce)", activeTab == "ONLINE") { activeTab = "ONLINE" }
-                    LicenseTabButton("Attivazione Offline Air-Gapped (Request Code / .lic)", activeTab == "OFFLINE") { activeTab = "OFFLINE" }
+                    LicenseTabButton("Attivazione Offline File .lic (Consigliata)", activeTab == "OFFLINE") { activeTab = "OFFLINE" }
+                    LicenseTabButton("Product Key Online (E-Commerce)", activeTab == "ONLINE") { activeTab = "ONLINE" }
                 }
                 HorizontalDivider(thickness = 1.dp, color = OfficinaColors.OutlineVariant)
 
@@ -264,12 +373,13 @@ fun LicensingScreen(
                                 }
                                 PrimaryButton(text = "Attiva / Aggiorna Chiave", height = 36.dp, onClick = {
                                     confirmTitle = "Attiva / Aggiorna Chiave Prodotto"
-                                    confirmBody = "Verifica firma Ed25519 in corso per la chiave $keyInput. Confermare l'aggiornamento dell'entitlement locale?"
+                                    confirmBody = "Verifica crittografica Ed25519 per la chiave $keyInput. Nessun dato presente nell'archivio SQLite verrà cancellato o sovrascritto."
                                     confirmActionLabel = "Conferma Attivazione"
                                     confirmIsDanger = false
                                     confirmCallback = {
                                         scope.launch {
                                             val r = licenseUseCases.activateProductKey(keyInput)
+                                            r.updatedCertificate?.let { onCertificateUpdated(it) }
                                             refreshTick++
                                             onToast(r.message)
                                         }
@@ -277,37 +387,28 @@ fun LicensingScreen(
                                 })
                             }
                             Text(
-                                text = "Solo workshop-server (Ktor) comunica in asincrono con l'e-commerce. I PC a bordo macchina lavorano 100% offline in LAN tramite Lease.",
+                                text = if (isDemo) {
+                                    "Chiavi demo supportate: PART-BASE-0003-DEMO • PART-TOOL-0005-DEMO • PART-8K4M-9X2P-44LQ"
+                                } else {
+                                    "Se il PC d'officina non è connesso a Internet, usa la scheda 'Attivazione Offline File .lic' con il tuo Request Code."
+                                },
                                 fontSize = 11.sp,
                                 color = OfficinaColors.TextSecondary,
                                 lineHeight = 16.sp,
                             )
                         }
 
-                        // Secondary Preview Box: Request Code + QR Pattern
-                        Row(
-                            modifier = Modifier
-                                .width(195.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(OfficinaColors.SurfaceLow)
-                                .border(1.dp, OfficinaColors.OutlineVariant, RoundedCornerShape(6.dp))
-                                .padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            MiniQrBox()
-                            Column {
-                                Text("REQUEST CODE", fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, color = OfficinaColors.TextSecondary)
-                                Text(currentCert.requestCode, fontSize = 11.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold, color = OfficinaColors.TextPrimary)
-                                Text(
-                                    text = "Copia codice",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = OfficinaColors.Primary,
-                                    modifier = Modifier.clickable { onToast("Request Code ${currentCert.fullRequestCode} copiato.") },
+                        RequestCodeQrCard(
+                            requestCode = currentCert.requestCode,
+                            fullRequestCode = currentCert.fullRequestCode,
+                            onCopy = {
+                                val ok = clipboardUseCase.copyToClipboard(currentCert.fullRequestCode)
+                                onToast(
+                                    if (ok) "Request Code ${currentCert.fullRequestCode} copiato negli appunti!"
+                                    else "Request Code: ${currentCert.fullRequestCode}",
                                 )
-                            }
-                        }
+                            },
+                        )
                     }
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -321,29 +422,90 @@ fun LicensingScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Column {
-                                Text("Request Code Macchina Server", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = OfficinaColors.TextPrimary)
-                                Text(currentCert.fullRequestCode, fontSize = 12.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold, color = OfficinaColors.Primary)
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("Identificativo Hardware Postazione (Request Code)", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = OfficinaColors.TextSecondary)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(currentCert.fullRequestCode, fontSize = 12.5.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, color = OfficinaColors.Primary)
+                                    Text(
+                                        text = "[Copia negli appunti]",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = OfficinaColors.PrimaryDark,
+                                        modifier = Modifier.clickable {
+                                            val ok = clipboardUseCase.copyToClipboard(currentCert.fullRequestCode)
+                                            onToast(
+                                                if (ok) "Request Code ${currentCert.fullRequestCode} copiato negli appunti!"
+                                                else "Request Code: ${currentCert.fullRequestCode}",
+                                            )
+                                        },
+                                    )
+                                }
                             }
-                            SecondaryButton(text = "Carica File .lic", onClick = {
-                                confirmTitle = "Importa File Licenza Offline (.lic)"
-                                confirmBody = "Importare il certificato air-gapped firmato Ed25519 ($offlinePayload) per rinnovare la licenza locale?"
-                                confirmActionLabel = "Importa .lic"
-                                confirmIsDanger = false
-                                confirmCallback = {
+                            PrimaryButton(
+                                text = "Sfoglia e Carica File .lic",
+                                icon = Icons.Outlined.UploadFile,
+                                onClick = {
                                     scope.launch {
-                                        val r = licenseUseCases.importOfflineLicense(offlinePayload)
+                                        val picked = fileDialogUseCase.pickTextFile(
+                                            dialogTitle = "Seleziona Certificato Licenza Ed25519 (.lic)",
+                                            allowedExtensions = listOf("lic", "txt"),
+                                        )
+                                        if (picked != null) {
+                                            val r = licenseUseCases.importOfflineLicense(picked.content)
+                                            r.updatedCertificate?.let { onCertificateUpdated(it) }
+                                            refreshTick++
+                                            onToast(r.message)
+                                        }
+                                    }
+                                },
+                            )
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(34.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(OfficinaColors.SurfaceLow)
+                                    .border(1.dp, OfficinaColors.OutlineVariant, RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 10.dp),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                if (manualTokenInput.isEmpty()) {
+                                    Text(
+                                        text = "Oppure incolla qui il codice certificato OFFLIC1.<payload>.<firma> ricevuto via email...",
+                                        fontSize = 11.sp,
+                                        color = OfficinaColors.TextMuted,
+                                    )
+                                }
+                                BasicTextField(
+                                    value = manualTokenInput,
+                                    onValueChange = { manualTokenInput = it },
+                                    singleLine = true,
+                                    textStyle = TextStyle(
+                                        fontSize = 11.5.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = OfficinaColors.TextPrimary,
+                                    ),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                            SecondaryButton(
+                                text = "Verifica Certificato",
+                                height = 34.dp,
+                                enabled = manualTokenInput.isNotBlank(),
+                                onClick = {
+                                    scope.launch {
+                                        val r = licenseUseCases.importOfflineLicense(manualTokenInput)
+                                        r.updatedCertificate?.let { onCertificateUpdated(it) }
+                                        if (r.success) manualTokenInput = ""
                                         refreshTick++
                                         onToast(r.message)
                                     }
-                                }
-                            })
+                                },
+                            )
                         }
-                        Text(
-                            text = "Genera il file .lic firmato Ed25519 dal portale clienti offline e importalo su workshop-server.",
-                            fontSize = 11.sp,
-                            color = OfficinaColors.TextSecondary,
-                        )
                     }
                 }
             }
@@ -364,10 +526,9 @@ fun LicensingScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("Entitlement & Moduli Lego Sbloccati", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = OfficinaColors.TextPrimary)
-                    Text(currentCert.planName, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = OfficinaColors.TextSecondary)
+                    Text(currentCert.planName, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = OfficinaColors.Primary)
                 }
 
-                // Progress bar
                 val ratio = (currentCert.assignedMachines.toFloat() / currentCert.maxMachines.coerceAtLeast(1)).coerceIn(0f, 1f)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
@@ -375,7 +536,7 @@ fun LicensingScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
-                            text = "Macchine CNC Assegnate: ${currentCert.assignedMachines} / ${currentCert.maxMachines} (max_machines)",
+                            text = "Macchine CNC Registrate: ${currentCert.assignedMachines} / ${currentCert.maxMachines} consentite",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                             color = OfficinaColors.TextPrimary,
@@ -401,7 +562,7 @@ fun LicensingScreen(
                                 .fillMaxHeight()
                                 .fillMaxWidth(ratio)
                                 .clip(RoundedCornerShape(999.dp))
-                                .background(OfficinaColors.Primary),
+                                .background(if (currentCert.assignedMachines > currentCert.maxMachines) OfficinaColors.WarningFg else OfficinaColors.Primary),
                         )
                     }
                 }
@@ -444,44 +605,52 @@ fun LicensingScreen(
             }
         }
 
-        // Bottom Row: PagedDataGrid of Connected Devices & SQLite Leases
-        Column(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Dispositivi Machine-Engine & License Lease in LAN", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = OfficinaColors.TextPrimary)
-                    StatusBadge("SQLite Lease Sync", OfficinaColors.TextSecondary, OfficinaColors.SurfaceLow, OfficinaColors.OutlineVariant, monospace = true)
-                }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Icon(Icons.Outlined.Lan, contentDescription = null, tint = OfficinaColors.TextSecondary, modifier = Modifier.size(16.dp))
-                    Text("Subnet: 192.168.10.0/24", fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = OfficinaColors.TextSecondary)
-                }
-            }
-
-            PagedDataGrid(
-                result = leasesResult,
-                columns = leaseColumns,
-                entityPluralLabel = "dispositivi",
-                rowKey = { it.stationId },
+        // Bottom Row: LAN Leases in Demo/LAN mode OR Data-Safety & Standalone Guarantees in Production Standalone mode
+        if (isDemo || runtimeCapabilities == RuntimeCapabilities.LAN_DISTRIBUTED) {
+            Column(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
-                selectedRowIndex = selectedRow,
-                focusedColIndex = focusedCol,
-                pageSizeOptions = listOf(6, 12, 25),
-                onSelectionChange = { r, c -> selectedRow = r; focusedCol = c },
-                onNextPage = { cursor = leasesResult.nextCursor },
-                onPreviousPage = { cursor = leasesResult.previousCursor },
-                onPageSizeChange = { pageSize = it; cursor = null },
-            )
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = if (isDemo) "Anteprima Fase 2 Scale-Up: Dispositivi Machine-Engine & Lease in LAN" else "Dispositivi Machine-Engine & License Lease in LAN",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = OfficinaColors.TextPrimary,
+                        )
+                        StatusBadge("SQLite Lease Sync", OfficinaColors.TextSecondary, OfficinaColors.SurfaceLow, OfficinaColors.OutlineVariant, monospace = true)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Outlined.Lan, contentDescription = null, tint = OfficinaColors.TextSecondary, modifier = Modifier.size(16.dp))
+                        Text("Subnet: 192.168.10.0/24", fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = OfficinaColors.TextSecondary)
+                    }
+                }
+
+                PagedDataGrid(
+                    result = leasesResult,
+                    columns = leaseColumns,
+                    entityPluralLabel = "dispositivi",
+                    rowKey = { it.stationId },
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    selectedRowIndex = selectedRow,
+                    focusedColIndex = focusedCol,
+                    pageSizeOptions = listOf(6, 12, 25),
+                    onSelectionChange = { r, c -> selectedRow = r; focusedCol = c },
+                    onNextPage = { cursor = leasesResult.nextCursor },
+                    onPreviousPage = { cursor = leasesResult.previousCursor },
+                    onPageSizeChange = { pageSize = it; cursor = null },
+                )
+            }
+        } else {
+            StandaloneDataSafetyCard(currentCert = currentCert)
         }
     }
 
-    // Confirmation AlertDialog
     confirmTitle?.let { title ->
         IndustrialAlertDialog(
             title = title,
@@ -519,6 +688,92 @@ fun LicensingScreen(
 }
 
 @Composable
+private fun StandaloneDataSafetyCard(currentCert: LicenseCertificate) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(Color.White)
+            .border(1.dp, OfficinaColors.OutlineVariant, RoundedCornerShape(8.dp))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(Icons.Outlined.Shield, contentDescription = null, tint = OfficinaColors.SuccessFg, modifier = Modifier.size(18.dp))
+            Text(
+                text = "Garanzia Integrità Dati ai Cambi di Licenza & Upgrade Moduli",
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = OfficinaColors.TextPrimary,
+            )
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            SafetyPillarBox(
+                modifier = Modifier.weight(1f),
+                title = "1. Zero Perdita Dati agli Upgrade",
+                body = "L'attivazione di una nuova chiave o file .lic aggiorna esclusivamente il certificato crittografico locale. Macchine, Part-Program, foto nel Vault CAS, attrezzaggio e clienti non vengono mai cancellati.",
+            )
+            SafetyPillarBox(
+                modifier = Modifier.weight(1f),
+                title = "2. Moduli Lego Non Distruttivi",
+                body = "Se un modulo opzionale (es. Ricambi o Clienti) viene disattivato e poi riattivato in seguito, tutto lo storico inserito in precedenza rimane integro nel database SQLite.",
+            )
+            SafetyPillarBox(
+                modifier = Modifier.weight(1f),
+                title = "3. Continuità & Export Garantito",
+                body = "Verifica 100% offline con firma ${currentCert.signatureAlgorithm} (ultimo controllo: ${currentCert.lastSyncedLabel}). Anche a licenza scaduta i dati restano sempre consultabili ed esportabili tramite Backup.",
+            )
+        }
+    }
+}
+
+@Composable
+private fun SafetyPillarBox(modifier: Modifier, title: String, body: String) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(OfficinaColors.SurfaceLow)
+            .border(1.dp, OfficinaColors.OutlineVariant, RoundedCornerShape(6.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(title, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = OfficinaColors.TextPrimary)
+        Text(body, fontSize = 11.2.sp, color = OfficinaColors.TextSecondary, lineHeight = 16.sp)
+    }
+}
+
+@Composable
+private fun RequestCodeQrCard(
+    requestCode: String,
+    fullRequestCode: String,
+    onCopy: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .width(205.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(OfficinaColors.SurfaceLow)
+            .border(1.dp, OfficinaColors.OutlineVariant, RoundedCornerShape(6.dp))
+            .padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        MiniQrBox()
+        Column {
+            Text("REQUEST CODE", fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, color = OfficinaColors.TextSecondary)
+            Text(requestCode, fontSize = 11.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold, color = OfficinaColors.TextPrimary)
+            Text(
+                text = "Copia codice intero",
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = OfficinaColors.Primary,
+                modifier = Modifier.clickable(onClick = onCopy),
+            )
+        }
+    }
+}
+
+@Composable
 private fun LicenseTabButton(label: String, selected: Boolean, onClick: () -> Unit) {
     Column(
         modifier = Modifier
@@ -535,7 +790,7 @@ private fun LicenseTabButton(label: String, selected: Boolean, onClick: () -> Un
         Spacer(Modifier.height(4.dp))
         Box(
             modifier = Modifier
-                .width(120.dp)
+                .width(150.dp)
                 .height(2.dp)
                 .background(if (selected) OfficinaColors.Primary else Color.Transparent),
         )

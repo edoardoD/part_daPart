@@ -1,0 +1,52 @@
+\documentclass[11pt, a4paper]{article}
+
+% --- UNIVERSAL PREAMBLE BLOCK ---
+\usepackage[a4paper, top=2.5cm, bottom=2.5cm, left=2cm, right=2cm]{geometry}
+\usepackage{fontspec}
+
+\usepackage[italian, bidi=basic, provide=*]{babel}
+
+\babelprovide[import, onchar=ids fonts]{italian}
+\babelprovide[import, onchar=ids fonts]{english}
+
+% Set default/Latin font to Sans Serif in the main (rm) slot
+\babelfont{rm}{Noto Sans}
+
+% Add because main language is not English
+\usepackage{enumitem}
+\setlist[itemize]{label=-}
+
+% --- DOCUMENT METADATA ---
+\title{\textbf{Specifica dei Requisiti e Analisi del Dominio}\\ \large Sistema Informativo per la Gestione e Storicizzazione dei Part-Program CNC}
+\author{Traccia di Progettazione -- Basi di Dati e Ingegneria del Software}
+\date{}
+
+\begin{document}
+
+\maketitle
+
+\section*{Descrizione del Dominio Applicativo}
+
+Si vuole progettare e realizzare un sistema informativo per la gestione, l'organizzazione e la storicizzazione dei cicli di lavorazione meccanica all'interno di un'officina dotata di macchine utensili a controllo numerico (CNC), unitamente al tracciamento dell'attrezzaggio e del magazzino ricambi.
+
+Il parco macchine dell'officina è costituito da diverse \textbf{macchine utensili}, ciascuna identificata univocamente da un numero di matricola. Per ogni macchina sono inoltre noti l'azienda produttrice, il costo orario di lavorazione (utilizzato per finalità di consuntivazione e preventivazione) e la tipologia di bus o protocollo di comunicazione impiegato per interfacciarsi con i computer di programmazione e trasferire i dati (ad esempio RS-232, Ethernet/FTP o Profibus).
+
+L'officina realizza diversi \textbf{prodotti} (pezzi finiti o semilavorati), ognuno caratterizzato da un codice prodotto univoco, da una descrizione tecnica e dal prezzo concordato con il cliente. La produzione di un prodotto avviene attraverso una sequenza ordinata di uno o più \textbf{piazzamenti} consecutivi, identificati da un numero progressivo di fase all'interno del ciclo di lavorazione (ad esempio \texttt{OP10}, \texttt{OP20}, ecc.). Uno stesso prodotto può essere realizzato su macchine diverse, eventualmente adottando cicli produttivi alternativi che comportano piazzamenti differenti; d'altra parte, macchine diverse possono concorrere alla realizzazione dello stesso prodotto.
+
+Un piazzamento rappresenta la singola operazione di posizionamento, bloccaggio e lavorazione del pezzo su una specifica macchina utensile, al fine di predisporla all'esecuzione del programma di taglio. Per ciascun piazzamento il sistema deve memorizzare la descrizione dettagliata delle operazioni da eseguire, il tempo stimato di attrezzaggio (\emph{setup}) e l'origine degli assi utilizzata in macchina (es. \texttt{G54}, \texttt{G55}). Al fine di agevolare l'operatore a bordo macchina e storicizzare le configurazioni adottate, per ogni piazzamento occorre archiviare un insieme arbitrario di fotografie (che documentano, ad esempio, i punti di staffaggio e gli ingombri) e un singolo documento leggero di supporto (scheda sintetica di setup).
+
+Per essere mandato in esecuzione sulla macchina utensile, ogni singolo piazzamento fa riferimento a un \textbf{part-program} dedicato, ovvero il file contenente il codice CNC. Di ogni part-program interessa conservare il nome del file, la versione (revisione) — fondamentale per garantire la storicizzazione e la tracciabilità delle modifiche nel tempo — e la data dell'ultimo aggiornamento.
+
+Durante lo svolgimento di un piazzamento vengono impiegati diversi \textbf{esemplari fisici di strumenti} di lavoro presenti in officina. Ciascun esemplare fisico è contraddistinto da un numero di matricola aziendale univoco e dal proprio stato d'uso corrente (ad esempio \emph{disponibile}, \emph{in uso} oppure \emph{in manutenzione}). Uno stesso esemplare fisico può essere riutilizzato in piazzamenti differenti, anche appartenenti a cicli di prodotti diversi. Nella distinta di attrezzaggio di ciascun piazzamento è inoltre indispensabile specificare l'esatta posizione in cui lo strumento viene montato (come il numero di postazione all'interno del magazzino utensili oppure la posizione sulla tavola della macchina).
+
+Ogni esemplare fisico presente in officina è un'istanza di uno specifico \textbf{modello di strumento} a catalogo, identificato dal codice catalogo del costruttore, dalla marca e da una descrizione tecnica. I modelli di strumento si suddividono in due categorie principali:
+\begin{itemize}
+    \item \textbf{Modelli di attrezzature di bloccaggio} (quali morse, mandrini o maschere), per i quali è necessario registrare la forza massima di serraggio;
+    \item \textbf{Modelli di utensili da taglio} (quali corpi fresa, steli da tornitura o punte), per i quali occorre memorizzare i parametri di taglio consigliati dal costruttore, ovvero la velocità di rotazione e l'avanzamento.
+\end{itemize}
+
+Poiché gli strumenti moderni sono concepiti in modo modulare, ciascun modello di strumento possiede una propria distinta base dei \textbf{componenti intercambiabili}, ovvero i ricambi e le parti di consumo necessarie al suo funzionamento, adattamento o manutenzione. Rientrano in questa categoria sia gli elementi attivi soggetti a usura (quali inserti taglienti o ganasce tenere e temprate), sia la relativa minuteria di fissaggio e servizio (come viti di bloccaggio dell'inserto, sottoplacchette o chiavi dinamometriche dedicate).
+
+Ogni componente intercambiabile è gestito a magazzino come articolo a quantità ed è identificato dal proprio codice catalogo del produttore; per ciascuno di essi si vogliono conoscere la descrizione, la categoria di appartenenza (es. inserto, ganascia, minuteria), il costo unitario, la quantità attualmente disponibile a magazzino e la scorta minima, al di sotto della quale il sistema deve segnalare la necessità di emettere un ordine di riapprovvigionamento al fornitore. Poiché un medesimo componente (ad esempio una vite standard o un inserto unificato) può essere montato su più modelli di strumenti differenti, il sistema deve tracciare la compatibilità tra modelli di strumento e componenti intercambiabili, indicando per ogni associazione la quantità di pezzi richiesta per equipaggiare completamente il singolo strumento (ad esempio, un determinato corpo fresa richiede 6 inserti e 6 viti di fissaggio).
+
+\end{document}

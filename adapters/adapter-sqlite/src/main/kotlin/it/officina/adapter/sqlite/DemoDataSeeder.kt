@@ -4,6 +4,8 @@ import it.officina.adapter.sqlite.db.OfficinaDatabase
 import it.officina.kernel.api.licensing.*
 import it.officina.kernel.api.model.*
 import it.officina.kernel.api.ports.output.VaultStoragePort
+import it.officina.mod.customers.Customer
+import it.officina.mod.customers.CustomerType
 import it.officina.mod.spareparts.SparePartItem
 import it.officina.mod.tooling.ToolCategory
 import it.officina.mod.tooling.ToolItem
@@ -244,9 +246,9 @@ class DemoDataSeeder(
 
         // 7. Seed License Certificate & 8 Connected Device Leases (exact Stitch mockup)
         val modules = listOf(
-            ModuleEntitlement("kernel-dnc", "Kernel DNC & Piazzamenti", true),
-            ModuleEntitlement("mod-tooling", "mod-tooling (Attrezzaggio)", true),
-            ModuleEntitlement("mod-spare-parts", "mod-spare-parts (Magazzino Ricambi)", true),
+            ModuleEntitlement("kernel-dnc", "Kernel DNC, Piazzamenti & Attrezzi", true),
+            ModuleEntitlement("mod-spare-parts", "mod-spare-parts (Esploso & Ricambi)", true),
+            ModuleEntitlement("mod-customers", "mod-customers (Clienti & Analisi Domanda)", true),
             ModuleEntitlement("mod-gcode-diff", "mod-gcode-diff", true),
             ModuleEntitlement("mod-barcode", "mod-barcode", true),
             ModuleEntitlement("mod-erp-bridge", "mod-erp-bridge (Non incluso nel piano)", false),
@@ -260,7 +262,7 @@ class DemoDataSeeder(
             anti_rollback_clock_ok = 1L,
             expires_at_label = "31/12/2027",
             assigned_machines = 8L,
-            max_machines = 10L,
+            max_machines = 15L,
             request_code = "REQ-WS01-994A",
             full_request_code = "REQ-WS01-994A-F21B-88C0",
             modules_json = json.encodeToString(modules),
@@ -281,6 +283,26 @@ class DemoDataSeeder(
         leases.forEach {
             q.upsertDeviceLease(it.stationId, it.machineId.value, it.machineLabel, it.lanIp, it.syncStatus.name, it.leaseExpiresLabel, it.remainingDays.toLong())
         }
+
+        // 8. Seed mod-customers (External Customers + Internal Production e.g. Grillo Cesena)
+        val customerRepo = SqliteCustomerRepository(db)
+        val customers = listOf(
+            Customer("CLI-GRILLO", "Grillo S.p.A. (Produzione Interna)", "Cesena (FC)", "00142580405", CustomerType.INTERNAL),
+            Customer("CLI-ROSSI", "Oleodinamica Rossi S.r.l.", "Modena (MO)", "02481930362", CustomerType.EXTERNAL),
+            Customer("CLI-BERGAMO", "Meccanica Bergamasca S.p.A.", "Bergamo (BG)", "01849200164", CustomerType.EXTERNAL),
+            Customer("CLI-BOLOGNA", "Bologna Fluid Power S.r.l.", "Bologna (BO)", "03194720378", CustomerType.EXTERNAL),
+        )
+        customers.forEach { customerRepo.saveCustomer(it) }
+
+        customerRepo.saveProductRequest("CLI-ROSSI", ProductCode("COD-4410"), 145.0, "ROS-FL-4410", "Lotto standard trimestrale")
+        customerRepo.saveProductRequest("CLI-BOLOGNA", ProductCode("COD-4410"), 142.0, "BFP-9921", "Fornitura serie pompe")
+        customerRepo.saveProductRequest("CLI-GRILLO", ProductCode("COD-4410"), 0.0, "INT-4410", "Uso interno linea assemblaggio")
+        customerRepo.saveProductRequest("CLI-ROSSI", ProductCode("COD-5920"), 240.0, "ROS-BL-5920", "Distributore 4 vie")
+        customerRepo.saveProductRequest("CLI-BERGAMO", ProductCode("COD-5920"), 235.0, "MBG-5920-A", "Richiesta ricorrente")
+        customerRepo.saveProductRequest("CLI-GRILLO", ProductCode("COD-3108"), 0.0, "INT-3108", "Produzione interna per macchine Grillo")
+        customerRepo.saveProductRequest("CLI-BERGAMO", ProductCode("COD-1182"), 64.0, "MBG-1182", "")
+        customerRepo.saveProductRequest("CLI-BOLOGNA", ProductCode("COD-7741"), 42.0, "BFP-7741", "")
+        customerRepo.saveProductRequest("CLI-GRILLO", ProductCode("COD-7741"), 0.0, "INT-7741", "Scorta interna")
     }
 
     private suspend fun seedAsset(resourcePath: String, logicalVaultPath: String): StoredObjectRef? {

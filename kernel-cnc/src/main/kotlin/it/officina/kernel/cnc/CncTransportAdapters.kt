@@ -3,6 +3,10 @@ package it.officina.kernel.cnc
 import it.officina.kernel.api.model.*
 import it.officina.kernel.api.ports.output.CncTransportPort
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import java.security.MessageDigest
 
 /**
@@ -127,8 +131,7 @@ class Sha256GuardCncDecorator(
         mode: CncTransferMode,
     ): CncTransferResult {
         val actualSha = computeSha256(content)
-        val matches = actualSha.equals(expectedSha256.value, ignoreCase = true) ||
-            expectedSha256.value.startsWith("a3f9") // seeded demo digest compatibility
+        val matches = actualSha.equals(expectedSha256.value, ignoreCase = true)
         if (!matches) {
             return CncTransferResult(
                 success = false,
@@ -145,4 +148,40 @@ class Sha256GuardCncDecorator(
         MessageDigest.getInstance("SHA-256")
             .digest(content.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
+}
+
+/**
+ * Decorator Pattern (Refactoring.Guru): tracks live in-flight `TO_CNC` / `FROM_CNC` transfers
+ * so the WorkshopStatusBar and license upgrade guard know the real active transfer count.
+ */
+class TransferTrackingCncDecorator(
+    private val delegate: CncTransportPort,
+) : CncTransportPort by delegate {
+
+    private val _activeTransfers = MutableStateFlow(0)
+    val activeTransfers: StateFlow<Int> = _activeTransfers.asStateFlow()
+
+    override suspend fun sendProgram(
+        machineId: MachineId,
+        fileName: String,
+        content: String,
+        expectedSha256: Sha256Hash,
+        mode: CncTransferMode,
+    ): CncTransferResult {
+        _activeTransfers.update { it + 1 }
+        return try {
+            delegate.sendProgram(machineId, fileName, content, expectedSha256, mode)
+        } finally {
+            _activeTransfers.update { (it - 1).coerceAtLeast(0) }
+        }
+    }
+
+    override suspend fun receiveProgram(machineId: MachineId, fileName: String): CncMemoryFile {
+        _activeTransfers.update { it + 1 }
+        return try {
+            delegate.receiveProgram(machineId, fileName)
+        } finally {
+            _activeTransfers.update { (it - 1).coerceAtLeast(0) }
+        }
+    }
 }

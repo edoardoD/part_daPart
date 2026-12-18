@@ -32,8 +32,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import it.officina.desktopui.theme.*
 import it.officina.kernel.api.model.*
+import it.officina.kernel.api.ports.input.FileDialogUseCase
 import it.officina.kernel.api.ports.input.ImagePickerUseCase
+import it.officina.kernel.api.ports.input.ProductPdfExportUseCases
 import it.officina.kernel.api.ports.input.SetupUseCases
+import it.officina.kernel.api.ports.input.SystemFolderOpenerUseCase
 import it.officina.mod.spareparts.SparePartItem
 import it.officina.mod.spareparts.SparePartsUseCases
 import it.officina.mod.tooling.SetupToolAssignment
@@ -45,19 +48,28 @@ import kotlinx.coroutines.launch
 fun PartProgramEditorDialog(
     setup: Setup,
     setupUseCases: SetupUseCases,
+    fileDialogUseCase: FileDialogUseCase,
     onDismiss: () -> Unit,
     onSaved: () -> Unit,
     onSendToCnc: () -> Unit,
     onReceiveFromCnc: () -> Unit,
+    onToast: (String) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     var latestRev by remember { mutableStateOf<PartProgramRevision?>(null) }
+    var revisions by remember { mutableStateOf<List<PartProgramRevision>>(emptyList()) }
+    var selectedCompareRev by remember { mutableStateOf<PartProgramRevision?>(null) }
+    var activeFileName by remember { mutableStateOf(setup.partProgramName) }
     var codeText by remember { mutableStateOf("") }
-    var editMode by remember { mutableStateOf(false) }
+    var viewTab by remember { mutableStateOf("VIEW") } // VIEW, EDIT, HISTORY_DIFF
 
     LaunchedEffect(setup.id) {
         val rev = setupUseCases.getLatestRevision(setup.id)
+        val allRevs = setupUseCases.listRevisions(setup.id, PageRequest(pageSize = 50)).items
         latestRev = rev
+        revisions = allRevs
+        selectedCompareRev = allRevs.drop(1).firstOrNull() ?: allRevs.firstOrNull()
+        activeFileName = rev?.fileName ?: setup.partProgramName
         codeText = rev?.contentPreview ?: "%\n${setup.partProgramName}\nN10 G90 ${setup.axisOrigin}\nN20 M30\n"
     }
 
@@ -65,9 +77,9 @@ fun PartProgramEditorDialog(
     val shaDigest = (latestRev?.storageRef?.sha256 ?: setup.latestRevisionSha256).shortDigest
 
     IndustrialAlertDialog(
-        title = "Editor Part-Program — ${setup.partProgramName}",
+        title = "Editor Part-Program — $activeFileName",
         icon = Icons.Outlined.Code,
-        width = 760.dp,
+        width = 820.dp,
         headerBadge = {
             StatusBadge(revLabel, OfficinaColors.SuccessFg, OfficinaColors.SuccessBg, OfficinaColors.SuccessBorder, monospace = true)
         },
@@ -80,13 +92,13 @@ fun PartProgramEditorDialog(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SecondaryButton("Chiudi", onClick = onDismiss)
                 PrimaryButton(
-                    text = "Salva",
+                    text = "Salva Revisione",
                     icon = Icons.Outlined.Save,
                     onClick = {
                         scope.launch {
                             setupUseCases.saveNewRevision(
                                 setupId = setup.id,
-                                fileName = setup.partProgramName,
+                                fileName = activeFileName,
                                 content = codeText,
                                 baseRevisionId = latestRev?.id,
                                 idempotencyKey = IdempotencyKey("edit-${setup.id.value}-${System.currentTimeMillis()}"),
@@ -99,7 +111,7 @@ fun PartProgramEditorDialog(
             }
         },
     ) {
-        // Metadata bar
+        // Metadata & File Import/Export toolbar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -109,83 +121,288 @@ fun PartProgramEditorDialog(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = "Ultima modifica: ${latestRev?.updatedAtLabel ?: setup.latestRevisionUpdatedAt} • ${setup.machineId.value} (${setup.axisOrigin})",
-                fontSize = 11.5.sp,
+                text = "Ultima mod.: ${latestRev?.updatedAtLabel ?: setup.latestRevisionUpdatedAt} • ${setup.machineId.value} (${setup.axisOrigin})",
+                fontSize = 11.2.sp,
                 fontFamily = FontFamily.Monospace,
                 color = OfficinaColors.TextSecondary,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 StatusBadge("SHA-256 ✓ $shaDigest", OfficinaColors.SuccessFg, OfficinaColors.SuccessBg.copy(alpha = 0.6f), OfficinaColors.SuccessBorder, monospace = true)
                 SecondaryButton(
-                    text = if (editMode) "Vista Righe" else "Modifica G-Code",
+                    text = "Importa .nc da PC",
+                    icon = Icons.Outlined.FolderOpen,
                     height = 26.dp,
-                    onClick = { editMode = !editMode },
+                    onClick = {
+                        scope.launch {
+                            val picked = fileDialogUseCase.pickTextFile(
+                                dialogTitle = "Importa Part-Program CNC (.nc, .tap, .iso, .gcode)",
+                                allowedExtensions = listOf("nc", "tap", "iso", "gcode", "cnc", "mpf", "spf", "txt"),
+                            )
+                            if (picked != null) {
+                                activeFileName = picked.fileName
+                                codeText = picked.content
+                                viewTab = "EDIT"
+                                onToast("Caricato '${picked.fileName}' (${picked.content.lines().size} righe). Premi 'Salva Revisione' per storicizzarlo.")
+                            }
+                        }
+                    },
+                )
+                SecondaryButton(
+                    text = "Esporta .nc",
+                    icon = Icons.Outlined.SaveAlt,
+                    height = 26.dp,
+                    onClick = {
+                        scope.launch {
+                            val savedPath = fileDialogUseCase.saveTextFile(
+                                dialogTitle = "Esporta Part-Program su PC o Chiavetta USB",
+                                suggestedFileName = activeFileName,
+                                content = codeText,
+                            )
+                            if (savedPath != null) {
+                                onToast("Part-Program esportato in: $savedPath")
+                            }
+                        }
+                    },
+                )
+                SecondaryButton(
+                    text = "Storico & Diff (${revisions.size})",
+                    icon = Icons.Outlined.History,
+                    height = 26.dp,
+                    onClick = { viewTab = if (viewTab == "HISTORY_DIFF") "VIEW" else "HISTORY_DIFF" },
+                )
+                SecondaryButton(
+                    text = if (viewTab == "EDIT") "Vista Righe" else "Modifica G-Code",
+                    height = 26.dp,
+                    onClick = { viewTab = if (viewTab == "EDIT") "VIEW" else "EDIT" },
                 )
             }
         }
         HorizontalDivider(thickness = 1.dp, color = OfficinaColors.OutlineVariant)
 
-        if (!editMode) {
-            val lines = codeText.trimEnd('\n').split('\n')
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 280.dp, max = 400.dp)
-                    .verticalScroll(rememberScrollState())
-                    .background(Color.White),
-            ) {
-                lines.forEachIndexed { idx, line ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .width(44.dp)
-                                .background(OfficinaColors.SurfaceLow)
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                            contentAlignment = Alignment.CenterEnd,
+        when (viewTab) {
+            "VIEW" -> {
+                val lines = codeText.trimEnd('\n').split('\n')
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 280.dp, max = 400.dp)
+                        .verticalScroll(rememberScrollState())
+                        .background(Color.White),
+                ) {
+                    lines.forEachIndexed { idx, line ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(44.dp)
+                                    .background(OfficinaColors.SurfaceLow)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                contentAlignment = Alignment.CenterEnd,
+                            ) {
+                                Text(
+                                    text = "${idx + 1}",
+                                    fontSize = 12.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = OfficinaColors.TextMuted,
+                                )
+                            }
                             Text(
-                                text = "${idx + 1}",
+                                text = line,
                                 fontSize = 12.sp,
                                 fontFamily = FontFamily.Monospace,
-                                color = OfficinaColors.TextMuted,
+                                fontWeight = if (line.startsWith("O")) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (line.startsWith("O")) OfficinaColors.PrimaryDark else OfficinaColors.TextPrimary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                             )
                         }
-                        Text(
-                            text = line,
-                            fontSize = 12.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = if (line.startsWith("O")) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (line.startsWith("O")) OfficinaColors.PrimaryDark else OfficinaColors.TextPrimary,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                        )
+                        HorizontalDivider(thickness = 0.5.dp, color = OfficinaColors.SurfaceContainer)
                     }
-                    HorizontalDivider(thickness = 0.5.dp, color = OfficinaColors.SurfaceContainer)
                 }
             }
-        } else {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(340.dp)
-                    .padding(14.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .border(1.dp, OfficinaColors.Primary, RoundedCornerShape(6.dp))
-                    .padding(10.dp),
-            ) {
-                BasicTextField(
-                    value = codeText,
-                    onValueChange = { codeText = it },
-                    textStyle = TextStyle(
-                        fontSize = 12.sp,
-                        fontFamily = FontFamily.Monospace,
-                        lineHeight = 20.sp,
-                        color = OfficinaColors.TextPrimary,
-                    ),
-                    modifier = Modifier.fillMaxSize(),
-                )
+
+            "EDIT" -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(340.dp)
+                        .padding(14.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .border(1.dp, OfficinaColors.Primary, RoundedCornerShape(6.dp))
+                        .padding(10.dp),
+                ) {
+                    BasicTextField(
+                        value = codeText,
+                        onValueChange = { codeText = it },
+                        textStyle = TextStyle(
+                            fontSize = 12.sp,
+                            fontFamily = FontFamily.Monospace,
+                            lineHeight = 20.sp,
+                            color = OfficinaColors.TextPrimary,
+                        ),
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+
+            else -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(380.dp),
+                ) {
+                    // Left Revision List (34%)
+                    Column(
+                        modifier = Modifier
+                            .weight(0.34f)
+                            .fillMaxHeight()
+                            .background(OfficinaColors.SurfaceLow)
+                            .verticalScroll(rememberScrollState())
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "REVISIONI STORICIZZATE",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = OfficinaColors.TextSecondary,
+                        )
+                        if (revisions.isEmpty()) {
+                            Text("Nessuna revisione salvata.", fontSize = 11.5.sp, color = OfficinaColors.TextMuted)
+                        }
+                        revisions.forEach { rev ->
+                            val isSelected = selectedCompareRev?.id == rev.id
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (isSelected) Color.White else Color.Transparent)
+                                    .border(
+                                        1.dp,
+                                        if (isSelected) OfficinaColors.Primary else OfficinaColors.OutlineVariant,
+                                        RoundedCornerShape(6.dp),
+                                    )
+                                    .clickable { selectedCompareRev = rev }
+                                    .padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = rev.revisionLabel,
+                                        fontSize = 11.5.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold,
+                                        color = OfficinaColors.Primary,
+                                    )
+                                    if (rev.hasConflict) {
+                                        StatusBadge("Conflitto", OfficinaColors.WarningFg, OfficinaColors.WarningBg, OfficinaColors.WarningBorder)
+                                    }
+                                }
+                                Text(rev.updatedAtLabel, fontSize = 10.5.sp, color = OfficinaColors.TextSecondary)
+                                Text(
+                                    text = "SHA ${rev.storageRef.sha256.shortDigest} • ${rev.fileName}",
+                                    fontSize = 10.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = OfficinaColors.TextMuted,
+                                )
+                                if (isSelected && rev.id != latestRev?.id) {
+                                    Text(
+                                        text = "↺ Carica nell'editor per ripristino",
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = OfficinaColors.PrimaryDark,
+                                        modifier = Modifier
+                                            .padding(top = 2.dp)
+                                            .clickable {
+                                                codeText = rev.contentPreview
+                                                activeFileName = rev.fileName
+                                                viewTab = "EDIT"
+                                                onToast("${rev.revisionLabel} caricata nell'editor: premi 'Salva Revisione' per confermare il ripristino.")
+                                            },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Right Line-by-Line G-Code Diff (66%)
+                    val baseContent = selectedCompareRev?.contentPreview.orEmpty()
+                    val diffLines = remember(baseContent, codeText) {
+                        setupUseCases.computeGcodeDiff(olderContent = baseContent, newerContent = codeText)
+                    }
+                    val addedCount = diffLines.count { it.kind == GcodeDiffKind.ADDED }
+                    val removedCount = diffLines.count { it.kind == GcodeDiffKind.REMOVED }
+
+                    Column(
+                        modifier = Modifier
+                            .weight(0.66f)
+                            .fillMaxHeight()
+                            .background(Color.White),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(OfficinaColors.SurfaceHeader)
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Confronto: ${selectedCompareRev?.revisionLabel ?: "Base"}  →  Buffer Corrente",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = OfficinaColors.TextPrimary,
+                            )
+                            Text(
+                                text = "+$addedCount aggiunte  /  -$removedCount rimosse",
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (addedCount == 0 && removedCount == 0) OfficinaColors.TextSecondary else OfficinaColors.Primary,
+                            )
+                        }
+                        HorizontalDivider(thickness = 1.dp, color = OfficinaColors.OutlineVariant)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState()),
+                        ) {
+                            diffLines.forEach { dl ->
+                                val (rowBg, prefix, textColor) = when (dl.kind) {
+                                    GcodeDiffKind.ADDED -> Triple(OfficinaColors.SuccessBg.copy(alpha = 0.65f), "+", OfficinaColors.SuccessFg)
+                                    GcodeDiffKind.REMOVED -> Triple(OfficinaColors.DangerBg.copy(alpha = 0.65f), "-", OfficinaColors.DangerFg)
+                                    GcodeDiffKind.UNCHANGED -> Triple(Color.White, " ", OfficinaColors.TextPrimary)
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(rowBg)
+                                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "${dl.leftLineNumber?.toString()?.padStart(3, ' ') ?: "   "} ${dl.rightLineNumber?.toString()?.padStart(3, ' ') ?: "   "} $prefix ",
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = OfficinaColors.TextMuted,
+                                    )
+                                    Text(
+                                        text = dl.text,
+                                        fontSize = 11.5.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = if (dl.kind != GcodeDiffKind.UNCHANGED) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = textColor,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -315,15 +532,19 @@ fun PhotoGalleryDialog(
     product: Product,
     setup: Setup,
     setupUseCases: SetupUseCases,
+    imagePickerUseCase: ImagePickerUseCase,
     onDismiss: () -> Unit,
-    onPhotoAdded: () -> Unit,
+    onPhotosChanged: (String) -> Unit,
 ) {
+    val scope = rememberCoroutineScope()
     var photos by remember { mutableStateOf<List<SetupPhoto>>(emptyList()) }
     var selectedIdx by remember { mutableStateOf(0) }
+    var newCaption by remember { mutableStateOf("") }
+    var reloadTick by remember { mutableStateOf(0) }
 
-    LaunchedEffect(setup.id) {
+    LaunchedEffect(setup.id, reloadTick) {
         photos = setupUseCases.listPhotos(setup.id)
-        selectedIdx = 0
+        selectedIdx = selectedIdx.coerceIn(0, (photos.size - 1).coerceAtLeast(0))
     }
 
     val activePhoto = photos.getOrNull(selectedIdx)
@@ -331,21 +552,61 @@ fun PhotoGalleryDialog(
     IndustrialAlertDialog(
         title = "Foto Staffaggio — ${product.code.value} (${setup.phaseCode})",
         icon = Icons.Outlined.PhotoCamera,
-        width = 660.dp,
+        width = 680.dp,
         headerBadge = {
             StatusBadge("${photos.size} foto", OfficinaColors.OnPrimaryFixed, OfficinaColors.PrimaryFixed, OfficinaColors.OutlineVariant)
         },
         onDismiss = onDismiss,
         footer = {
-            PrimaryButton(
-                text = "Aggiungi Foto",
-                icon = Icons.Outlined.AddAPhoto,
-                onClick = onPhotoAdded,
-            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                PrimaryButton(
+                    text = "Carica Foto da PC...",
+                    icon = Icons.Outlined.AddAPhoto,
+                    onClick = {
+                        scope.launch {
+                            val picked = imagePickerUseCase.pickImage("Seleziona Fotografia Staffaggio (${setup.phaseCode})")
+                            if (picked != null) {
+                                val caption = newCaption.trim().ifBlank {
+                                    picked.fileName.substringBeforeLast('.')
+                                }
+                                picked.source.use { stream ->
+                                    setupUseCases.addPhotoStream(
+                                        setupId = setup.id,
+                                        caption = caption,
+                                        fileName = picked.fileName,
+                                        source = stream,
+                                    )
+                                }
+                                newCaption = ""
+                                reloadTick++
+                                onPhotosChanged("Foto '${picked.fileName}' salvata nel Vault CAS (SHA-256 verificato).")
+                            }
+                        }
+                    },
+                )
+                if (activePhoto != null) {
+                    DangerButton(
+                        text = "Rimuovi Foto",
+                        onClick = {
+                            scope.launch {
+                                setupUseCases.deletePhoto(setup.id, activePhoto.id)
+                                reloadTick++
+                                onPhotosChanged("Foto '${activePhoto.caption}' rimossa dal piazzamento ${setup.phaseCode}.")
+                            }
+                        },
+                    )
+                }
+            }
             SecondaryButton("Chiudi", onClick = onDismiss)
         },
     ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            it.officina.desktopui.features.machines.FormField(
+                label = "Didascalia per la prossima foto (opzionale, es. 'Battuta X- e coppia 45 Nm')",
+                value = newCaption,
+                onValueChange = { newCaption = it },
+                modifier = Modifier.fillMaxWidth(),
+            )
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -413,29 +674,56 @@ fun PhotoGalleryDialog(
 @Composable
 fun ProductPdfSheetDialog(
     product: Product,
+    companyName: String,
     setups: List<Setup>,
     setupUseCases: SetupUseCases,
+    toolingUseCases: ToolingUseCases,
+    pdfExportUseCases: ProductPdfExportUseCases,
+    fileDialogUseCase: FileDialogUseCase,
+    systemFolderOpenerUseCase: SystemFolderOpenerUseCase,
     onDismiss: () -> Unit,
     onToast: (String) -> Unit,
 ) {
+    val scope = rememberCoroutineScope()
+    var reloadTick by remember { mutableStateOf(0) }
+    var currentSetups by remember(setups) { mutableStateOf(setups) }
     var photosBySetup by remember { mutableStateOf<Map<SetupId, List<SetupPhoto>>>(emptyMap()) }
+    var toolsBySetup by remember { mutableStateOf<Map<SetupId, List<String>>>(emptyMap()) }
+    var lastExportedSizeLabel by remember { mutableStateOf<String?>(null) }
+    var exporting by remember { mutableStateOf(false) }
 
-    LaunchedEffect(setups) {
-        val map = mutableMapOf<SetupId, List<SetupPhoto>>()
-        setups.forEach { s -> map[s.id] = setupUseCases.listPhotos(s.id) }
-        photosBySetup = map
+    LaunchedEffect(product.code, reloadTick) {
+        val freshSetups = if (reloadTick > 0) {
+            setupUseCases.listProductSetups(product.code, PageRequest(pageSize = 50)).items
+        } else {
+            setups
+        }
+        currentSetups = freshSetups
+        val photoMap = mutableMapOf<SetupId, List<SetupPhoto>>()
+        val toolMap = mutableMapOf<SetupId, List<String>>()
+        freshSetups.forEach { s ->
+            photoMap[s.id] = setupUseCases.listPhotos(s.id)
+            toolMap[s.id] = toolingUseCases.listSetupAssignments(s.id)
+                .filter { it.assigned }
+                .map { "${it.companySerial} • ${it.modelAndBrand} (${it.mountingPosition})" }
+        }
+        photosBySetup = photoMap
+        toolsBySetup = toolMap
     }
 
-    val totalMinutes = setups.sumOf { it.estimatedMinutes }
+    val totalMinutes = currentSetups.sumOf { it.estimatedMinutes }
+    val totalPhotos = photosBySetup.values.sumOf { it.size }
+    val headerCompany = companyName.ifBlank { "OFFICINA CNC PLATFORM" }
 
     IndustrialAlertDialog(
         title = "Scheda Completa Prodotto — ${product.code.value}_Piazzamenti.pdf",
         icon = Icons.Outlined.PictureAsPdf,
         iconTint = OfficinaColors.DangerFg,
-        width = 760.dp,
+        width = 780.dp,
         headerBadge = {
+            val sizeTag = lastExportedSizeLabel?.let { "$it • " }.orEmpty()
             Text(
-                text = "(1.2 MB • ${setups.size} pagine • ${setups.size} piazzamenti)",
+                text = "(${sizeTag}${currentSetups.size.coerceAtLeast(1)} pagine A4 • $totalPhotos foto)",
                 fontSize = 11.sp,
                 color = OfficinaColors.TextSecondary,
             )
@@ -444,14 +732,62 @@ fun ProductPdfSheetDialog(
         footer = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PrimaryButton(
-                    text = "Stampa / Salva come PDF",
-                    icon = Icons.Outlined.Print,
-                    onClick = { onToast("Esportazione ${product.code.value}_Piazzamenti.pdf completata.") },
+                    text = if (exporting) "Generazione PDF..." else "Salva PDF su Disco",
+                    icon = Icons.Outlined.SaveAlt,
+                    enabled = !exporting,
+                    onClick = {
+                        scope.launch {
+                            val savePath = fileDialogUseCase.pickSavePath(
+                                dialogTitle = "Salva Scheda Tecnica di Piazzamento PDF",
+                                suggestedFileName = "${product.code.value}_Piazzamenti.pdf",
+                                extension = "pdf",
+                            ) ?: return@launch
+                            exporting = true
+                            runCatching {
+                                pdfExportUseCases.exportProductPdf(
+                                    productCode = product.code,
+                                    destinationFilePath = savePath,
+                                    companyName = headerCompany,
+                                    assignedToolsBySetup = toolsBySetup,
+                                )
+                            }.onSuccess { res ->
+                                exporting = false
+                                val kb = (res.byteSize / 1024L).coerceAtLeast(1L)
+                                lastExportedSizeLabel = "$kb KB"
+                                systemFolderOpenerUseCase.openFile(res.outputFilePath)
+                                onToast("PDF generato ($kb KB, ${res.pageCount} pagine) e salvato in: ${res.outputFilePath}")
+                            }.onFailure { err ->
+                                exporting = false
+                                onToast("Errore generazione PDF: ${err.message}")
+                            }
+                        }
+                    },
                 )
                 SecondaryButton(
-                    text = "Rigenera da Appunti",
+                    text = "Stampa...",
+                    icon = Icons.Outlined.Print,
+                    enabled = !exporting,
+                    onClick = {
+                        scope.launch {
+                            val ok = pdfExportUseCases.printProductPdf(
+                                productCode = product.code,
+                                companyName = headerCompany,
+                                assignedToolsBySetup = toolsBySetup,
+                            )
+                            if (ok) {
+                                onToast("Scheda ${product.code.value} inviata alla coda di stampa.")
+                            }
+                        }
+                    },
+                )
+                SecondaryButton(
+                    text = "Aggiorna Dati",
                     icon = Icons.Outlined.Refresh,
-                    onClick = { onToast("Scheda PDF rigenerata dagli appunti operatore aggiornati.") },
+                    enabled = !exporting,
+                    onClick = {
+                        reloadTick++
+                        onToast("Anteprima PDF aggiornata dai dati SQLite e Vault CAS correnti.")
+                    },
                 )
             }
             SecondaryButton("Chiudi", onClick = onDismiss)
@@ -467,7 +803,7 @@ fun ProductPdfSheetDialog(
             verticalArrangement = Arrangement.spacedBy(18.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            setups.forEachIndexed { idx, setup ->
+            currentSetups.forEachIndexed { idx, setup ->
                 Column(
                     modifier = Modifier
                         .widthIn(max = 650.dp)
@@ -484,7 +820,7 @@ fun ProductPdfSheetDialog(
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Text(
-                                text = "OFFICINA CNC PLATFORM — SCHEDA DI LAVORAZIONE",
+                                text = "${headerCompany.uppercase()} — SCHEDA DI LAVORAZIONE",
                                 fontSize = 10.sp,
                                 fontFamily = FontFamily.Serif,
                                 letterSpacing = 1.5.sp,
@@ -498,14 +834,14 @@ fun ProductPdfSheetDialog(
                                 color = Color(0xFF111111),
                             )
                             Text(
-                                text = "${product.description} — ${setups.size} Piazzamenti",
+                                text = "${product.description} — ${currentSetups.size} Piazzamenti",
                                 fontSize = 14.sp,
                                 fontFamily = FontFamily.Serif,
                                 fontStyle = FontStyle.Italic,
                                 color = Color(0xFF2A2E33),
                             )
                             Text(
-                                text = "Grezzo ${product.rawMaterial.ifBlank { "AL7075" }} · Tempo stimato $totalMinutes min · Stato: Approvato",
+                                text = "Grezzo ${product.rawMaterial.ifBlank { "N/D" }} · Tempo stimato $totalMinutes min",
                                 fontSize = 11.5.sp,
                                 fontFamily = FontFamily.Serif,
                                 color = OfficinaColors.TextSecondary,
@@ -528,6 +864,15 @@ fun ProductPdfSheetDialog(
                         fontFamily = FontFamily.Monospace,
                         color = OfficinaColors.TextSecondary,
                     )
+                    val assignedList = toolsBySetup[setup.id].orEmpty()
+                    if (assignedList.isNotEmpty()) {
+                        Text(
+                            text = "Attrezzaggio: " + assignedList.joinToString("  |  "),
+                            fontSize = 11.2.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = OfficinaColors.PrimaryDark,
+                        )
+                    }
                     Text(
                         text = setup.instructionsMarkdown,
                         fontSize = 13.sp,
@@ -569,8 +914,8 @@ fun ProductPdfSheetDialog(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text("${product.code.value}_Piazzamenti.pdf", fontSize = 11.sp, fontFamily = FontFamily.Serif, color = OfficinaColors.TextSecondary)
-                        Text("— ${idx + 1} / ${setups.size} —", fontSize = 11.sp, fontFamily = FontFamily.Serif, color = OfficinaColors.TextSecondary)
-                        Text(if (idx == setups.lastIndex) "Fine documento" else "Interruzione di pagina ↵", fontSize = 11.sp, fontFamily = FontFamily.Serif, color = OfficinaColors.TextSecondary)
+                        Text("— ${idx + 1} / ${currentSetups.size} —", fontSize = 11.sp, fontFamily = FontFamily.Serif, color = OfficinaColors.TextSecondary)
+                        Text(if (idx == currentSetups.lastIndex) "Fine documento" else "Interruzione di pagina ↵", fontSize = 11.sp, fontFamily = FontFamily.Serif, color = OfficinaColors.TextSecondary)
                     }
                 }
             }
@@ -867,6 +1212,7 @@ fun AssignToolingDialog(
     product: Product,
     setup: Setup,
     toolingUseCases: ToolingUseCases,
+    sparePartsModuleEnabled: Boolean = true,
     onDismiss: () -> Unit,
     onOpenExplodedForTool: (String) -> Unit,
     onSaved: () -> Unit,
@@ -953,18 +1299,20 @@ fun AssignToolingDialog(
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(OfficinaColors.PrimaryContainer)
-                                .border(1.dp, OfficinaColors.Primary.copy(alpha = 0.3f), RoundedCornerShape(4.dp))
-                                .clickable { onOpenExplodedForTool(item.toolId) }
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Icon(Icons.Outlined.ZoomIn, contentDescription = null, tint = OfficinaColors.Primary, modifier = Modifier.size(13.dp))
-                            Text("Vedi Esploso", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = OfficinaColors.Primary)
+                        if (sparePartsModuleEnabled) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(OfficinaColors.PrimaryContainer)
+                                    .border(1.dp, OfficinaColors.Primary.copy(alpha = 0.3f), RoundedCornerShape(4.dp))
+                                    .clickable { onOpenExplodedForTool(item.toolId) }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(Icons.Outlined.ZoomIn, contentDescription = null, tint = OfficinaColors.Primary, modifier = Modifier.size(13.dp))
+                                Text("Vedi Esploso", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = OfficinaColors.Primary)
+                            }
                         }
                         if (checked) {
                             StatusBadge("Richiesto", OfficinaColors.SuccessFg, OfficinaColors.SuccessBg, OfficinaColors.SuccessBorder)
@@ -986,6 +1334,7 @@ fun SetupExplodedViewDialog(
     toolingUseCases: ToolingUseCases,
     sparePartsUseCases: SparePartsUseCases,
     imagePickerUseCase: ImagePickerUseCase,
+    dismissLabel: String = "Chiudi",
     onDismiss: () -> Unit,
     onToast: (String) -> Unit,
 ) {
@@ -1049,7 +1398,7 @@ fun SetupExplodedViewDialog(
                         }
                     },
                 )
-                SecondaryButton("Chiudi", onClick = onDismiss)
+                SecondaryButton(dismissLabel, onClick = onDismiss)
             }
         },
     ) {

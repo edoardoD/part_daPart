@@ -20,6 +20,7 @@ include(
     ":kernel-domain",
     ":modules-lego:mod-tooling",
     ":modules-lego:mod-spare-parts",
+    ":modules-lego:mod-customers",
     ":adapters:adapter-sqlite",
     ":adapters:adapter-vault-local",
     ":adapters:adapter-licensing",

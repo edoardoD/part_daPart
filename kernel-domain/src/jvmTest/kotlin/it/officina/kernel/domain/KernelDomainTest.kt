@@ -75,7 +75,8 @@ class KernelDomainTest {
         }
         val verifier = object : LicenseVerifierPort {
             override fun verifyProductKey(productKey: String) = productKey.startsWith("PART-")
-            override fun verifyOfflineCertificatePayload(payload: String) = payload.isNotBlank()
+            override fun verifySignedCertificate(certificateToken: String, expectedRequestCode: String?) =
+                LicenseVerificationResult(valid = certificateToken.isNotBlank())
         }
 
         val service = LicenseService(repo, verifier, clock)
@@ -94,9 +95,11 @@ class KernelDomainTest {
                 PagedResult<Setup>(emptyList(), 0, 0, page.pageSize)
             override suspend fun getSetup(id: SetupId) = null
             override suspend fun saveSetup(setup: Setup) = setup
+            override suspend fun deleteSetup(id: SetupId) {}
             override suspend fun updateInstructions(setupId: SetupId, instructionsFileName: String, instructionsMarkdown: String) {}
             override suspend fun listPhotos(setupId: SetupId) = emptyList<SetupPhoto>()
             override suspend fun addPhoto(photo: SetupPhoto) = photo
+            override suspend fun deletePhoto(setupId: SetupId, photoId: String) {}
             override suspend fun getLatestRevision(setupId: SetupId) = revisions.lastOrNull()
             override suspend fun listRevisions(setupId: SetupId, page: PageRequest) =
                 PagedResult(revisions.toList(), revisions.size, 0, page.pageSize)

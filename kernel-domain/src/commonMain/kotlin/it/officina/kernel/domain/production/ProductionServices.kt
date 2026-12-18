@@ -5,8 +5,11 @@ import it.officina.kernel.api.events.PartProgramReceivedFromCncEvent
 import it.officina.kernel.api.events.PartProgramSentToCncEvent
 import it.officina.kernel.api.events.SetupUpdatedEvent
 import it.officina.kernel.api.extensions.ProgramHookRegistry
+import it.officina.kernel.api.licensing.LicenseStatus
 import it.officina.kernel.api.model.*
 import it.officina.kernel.api.ports.input.AssetStreamUseCases
+import it.officina.kernel.api.ports.input.CncDiscoveryUseCase
+import it.officina.kernel.api.ports.input.LicenseUseCases
 import it.officina.kernel.api.ports.input.MachineUseCases
 import it.officina.kernel.api.ports.input.ProductUseCases
 import it.officina.kernel.api.ports.input.SetupUseCases
@@ -17,6 +20,8 @@ import kotlinx.io.writeString
 
 class MachineService(
     private val machineRepository: MachineRepositoryPort,
+    private val licenseUseCases: LicenseUseCases? = null,
+    private val licenseRepository: LicenseRepositoryPort? = null,
 ) : MachineUseCases {
 
     override suspend fun listMachines(page: PageRequest, filter: MachineFilter): PagedResult<Machine> =
@@ -33,18 +38,62 @@ class MachineService(
         endpointPath: String,
     ): Machine {
         require(manufacturerAndModel.isNotBlank()) { "Costruttore e modello obbligatori" }
+        val existing = machineRepository.getById(id)
+        if (existing == null && licenseUseCases != null) {
+            val cert = licenseUseCases.getCertificate()
+            check(cert.status != LicenseStatus.EXPIRED && cert.status != LicenseStatus.TAMPERED && cert.status != LicenseStatus.UNLICENSED) {
+                "Registrazione bloccata: licenza in stato ${cert.status.name}. Rinnova o attiva la licenza nella sezione Licenza."
+            }
+            val currentCount = machineRepository.listMachines(PageRequest(pageSize = 1)).totalCount
+            check(currentCount < cert.maxMachines) {
+                "Limite licenza raggiunto: ${cert.maxMachines} macchine consentite nel '${cert.planName}'. Attiva un upgrade per registrare altre macchine."
+            }
+        }
         val machine = Machine(
             id = id,
             manufacturerAndModel = manufacturerAndModel.trim(),
             protocol = protocol,
             hourlyCost = hourlyCost,
-            historizedProductCount = 0,
-            workerStatus = MachineWorkerStatus.IDLE,
-            statusDetail = "",
-            queueSummary = "Pronto • ora",
+            historizedProductCount = existing?.historizedProductCount ?: 0,
+            workerStatus = existing?.workerStatus ?: MachineWorkerStatus.IDLE,
+            statusDetail = existing?.statusDetail ?: "",
+            queueSummary = existing?.queueSummary ?: "Pronto • ora",
             endpointPath = endpointPath.trim(),
         )
-        return machineRepository.save(machine)
+        val saved = machineRepository.save(machine)
+        if (existing == null && licenseRepository != null) {
+            val totalAfter = machineRepository.listMachines(PageRequest(pageSize = 1)).totalCount
+            val currentCert = licenseRepository.getCertificate()
+            licenseRepository.saveCertificate(currentCert.copy(assignedMachines = totalAfter))
+        }
+        return saved
+    }
+
+    override suspend fun updateMachine(
+        id: MachineId,
+        manufacturerAndModel: String,
+        protocol: MachineProtocol,
+        hourlyCost: HourlyCost,
+        endpointPath: String,
+    ): Machine {
+        require(manufacturerAndModel.isNotBlank()) { "Costruttore e modello obbligatori" }
+        val existing = machineRepository.getById(id) ?: error("Macchina ${id.value} non trovata.")
+        val updated = existing.copy(
+            manufacturerAndModel = manufacturerAndModel.trim(),
+            protocol = protocol,
+            hourlyCost = hourlyCost,
+            endpointPath = endpointPath.trim(),
+        )
+        return machineRepository.save(updated)
+    }
+
+    override suspend fun deleteMachine(id: MachineId) {
+        machineRepository.delete(id)
+        if (licenseRepository != null) {
+            val totalAfter = machineRepository.listMachines(PageRequest(pageSize = 1)).totalCount
+            val currentCert = licenseRepository.getCertificate()
+            licenseRepository.saveCertificate(currentCert.copy(assignedMachines = totalAfter))
+        }
     }
 
     override suspend fun getStatusCounts(): Map<MachineWorkerStatus, Int> =
@@ -128,6 +177,28 @@ class ProductService(
         productRepository.clearModifiedOnCncFlag(productCode, "Salvato $dateLabel")
         return productRepository.getByCode(productCode)
     }
+
+    override suspend fun updateProduct(
+        code: ProductCode,
+        description: String,
+        rawMaterial: String,
+        cycleName: String,
+    ): Product {
+        require(description.isNotBlank()) { "Descrizione prodotto obbligatoria" }
+        val existing = productRepository.getByCode(code) ?: error("Prodotto ${code.value} non trovato.")
+        val nowDate = clock.formatDate(clock.nowEpochMillis())
+        val updated = existing.copy(
+            description = description.trim(),
+            rawMaterial = rawMaterial.trim(),
+            cycleName = cycleName.trim().ifEmpty { "Ciclo Principale" },
+            lastSavedLabel = "Salvato $nowDate",
+        )
+        return productRepository.save(updated)
+    }
+
+    override suspend fun deleteProduct(code: ProductCode) {
+        productRepository.delete(code)
+    }
 }
 
 class SetupService(
@@ -137,6 +208,7 @@ class SetupService(
     private val eventBus: KernelEventBus,
     private val clock: ClockPort,
     private val hookRegistry: ProgramHookRegistry = ProgramHookRegistry(),
+    private val licenseUseCases: LicenseUseCases? = null,
 ) : SetupUseCases {
 
     override suspend fun listProductSetups(
@@ -196,6 +268,29 @@ class SetupService(
         setupRepository.updateInstructions(setupId, fileName, markdown)
     }
 
+    override suspend fun updateSetup(
+        setupId: SetupId,
+        phaseCode: String,
+        axisOrigin: String,
+        name: String,
+        estimatedMinutes: Int,
+        instructionsApproved: Boolean,
+    ): Setup {
+        val existing = setupRepository.getSetup(setupId) ?: error("Piazzamento ${setupId.value} non trovato.")
+        val updated = existing.copy(
+            phaseCode = phaseCode.trim().uppercase().ifEmpty { existing.phaseCode },
+            axisOrigin = axisOrigin.trim().uppercase().ifEmpty { existing.axisOrigin },
+            name = name.trim().ifEmpty { existing.name },
+            estimatedMinutes = estimatedMinutes.coerceAtLeast(1),
+            instructionsApproved = instructionsApproved,
+        )
+        return setupRepository.saveSetup(updated)
+    }
+
+    override suspend fun deleteSetup(setupId: SetupId) {
+        setupRepository.deleteSetup(setupId)
+    }
+
     override suspend fun listPhotos(setupId: SetupId): List<SetupPhoto> =
         setupRepository.listPhotos(setupId)
 
@@ -221,6 +316,20 @@ class SetupService(
 
     override suspend fun getLatestRevision(setupId: SetupId): PartProgramRevision? =
         setupRepository.getLatestRevision(setupId)
+
+    override suspend fun deletePhoto(setupId: SetupId, photoId: String) {
+        setupRepository.deletePhoto(setupId, photoId)
+    }
+
+    override suspend fun listRevisions(
+        setupId: SetupId,
+        page: PageRequest,
+    ): PagedResult<PartProgramRevision> = setupRepository.listRevisions(setupId, page)
+
+    override fun computeGcodeDiff(
+        olderContent: String,
+        newerContent: String,
+    ): List<GcodeDiffLine> = GcodeDiffCalculator.diff(olderContent, newerContent)
 
     override suspend fun saveNewRevision(
         setupId: SetupId,
@@ -257,6 +366,18 @@ class SetupService(
         setupId: SetupId,
         mode: CncTransferMode,
     ): CncTransferResult {
+        if (licenseUseCases != null) {
+            val cert = licenseUseCases.getCertificate()
+            if (cert.status == LicenseStatus.EXPIRED || cert.status == LicenseStatus.TAMPERED || cert.status == LicenseStatus.UNLICENSED) {
+                return CncTransferResult(
+                    success = false,
+                    machineId = machineId,
+                    fileName = "",
+                    sha256Verified = false,
+                    message = "Invio TO_CNC non avviato: licenza in stato ${cert.status.name}. I dati restano tutti consultabili ed esportabili.",
+                )
+            }
+        }
         val revision = setupRepository.getLatestRevision(setupId)
             ?: return CncTransferResult(
                 success = false,
@@ -343,4 +464,16 @@ class AssetStreamService(
 ) : AssetStreamUseCases {
     override suspend fun openAssetStream(physicalObjectKey: PhysicalObjectKey): Source =
         vaultStorage.openStream(physicalObjectKey)
+}
+
+class CncDiscoveryService(
+    private val discoveryPort: CncDiscoveryPort,
+) : CncDiscoveryUseCase {
+    override suspend fun scanAvailableDevices(customTcpPort: Int?): CncDiscoveryResult =
+        discoveryPort.scanDevices(customTcpPort)
+
+    override suspend fun testConnection(
+        protocol: MachineProtocol,
+        endpointPath: String,
+    ): CncConnectionTestResult = discoveryPort.testConnection(protocol, endpointPath)
 }

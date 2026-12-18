@@ -28,8 +28,11 @@ import androidx.compose.ui.unit.sp
 import it.officina.desktopui.features.machines.SearchInputBox
 import it.officina.desktopui.theme.*
 import it.officina.kernel.api.model.*
+import it.officina.kernel.api.ports.input.FileDialogUseCase
 import it.officina.kernel.api.ports.input.ImagePickerUseCase
+import it.officina.kernel.api.ports.input.ProductPdfExportUseCases
 import it.officina.kernel.api.ports.input.SetupUseCases
+import it.officina.kernel.api.ports.input.SystemFolderOpenerUseCase
 import it.officina.mod.spareparts.SparePartsUseCases
 import it.officina.mod.tooling.ToolingUseCases
 import kotlinx.coroutines.launch
@@ -120,10 +123,15 @@ private data class InlineDraftSetupRow(
 fun ProductSetupsScreen(
     machine: Machine,
     product: Product,
+    companyName: String = "",
     setupUseCases: SetupUseCases,
     toolingUseCases: ToolingUseCases,
     sparePartsUseCases: SparePartsUseCases,
     imagePickerUseCase: ImagePickerUseCase,
+    pdfExportUseCases: ProductPdfExportUseCases,
+    fileDialogUseCase: FileDialogUseCase,
+    systemFolderOpenerUseCase: SystemFolderOpenerUseCase,
+    sparePartsModuleEnabled: Boolean = true,
     externalOpenToCncTick: Int,
     externalOpenFromCncTick: Int,
     onToast: (String) -> Unit,
@@ -145,6 +153,8 @@ fun ProductSetupsScreen(
     var activeToolingSetup by remember { mutableStateOf<Setup?>(null) }
     var activeExplodedSetup by remember { mutableStateOf<Setup?>(null) }
     var activeExplodedInitialToolId by remember { mutableStateOf<String?>(null) }
+    var editingSetup by remember { mutableStateOf<Setup?>(null) }
+    var deletingSetup by remember { mutableStateOf<Setup?>(null) }
 
     LaunchedEffect(product.code, filterQuery, refreshTick) {
         setups = setupUseCases.listProductSetups(
@@ -262,6 +272,7 @@ fun ProductSetupsScreen(
                 items(setups, key = { it.id.value }) { setup ->
                     SetupRowView(
                         setup = setup,
+                        sparePartsModuleEnabled = sparePartsModuleEnabled,
                         onOpenPhotos = { activePhotosSetup = setup },
                         onOpenPartProgram = { activePartProgramSetup = setup },
                         onOpenInstructions = { activeInstructionsSetup = setup },
@@ -270,6 +281,8 @@ fun ProductSetupsScreen(
                             activeExplodedInitialToolId = null
                             activeExplodedSetup = setup
                         },
+                        onEditSetup = { editingSetup = setup },
+                        onDeleteSetup = { deletingSetup = setup },
                         onSendToCnc = { activeToCncSetup = setup },
                         onReceiveFromCnc = {
                             activeFromCncTargetSetup = setup
@@ -320,6 +333,7 @@ fun ProductSetupsScreen(
         PartProgramEditorDialog(
             setup = setup,
             setupUseCases = setupUseCases,
+            fileDialogUseCase = fileDialogUseCase,
             onDismiss = { activePartProgramSetup = null },
             onSaved = {
                 refreshTick++
@@ -334,6 +348,7 @@ fun ProductSetupsScreen(
                 activeFromCncTargetSetup = setup
                 showFromCncDialog = true
             },
+            onToast = onToast,
         )
     }
 
@@ -351,26 +366,121 @@ fun ProductSetupsScreen(
         )
     }
 
-    // 3. AlertDialog: Galleria Foto Staffaggio
+    // 3. AlertDialog: Galleria Foto Staffaggio (con Upload Reale Vault CAS + Rimozione)
     activePhotosSetup?.let { setup ->
         PhotoGalleryDialog(
             product = product,
             setup = setup,
             setupUseCases = setupUseCases,
+            imagePickerUseCase = imagePickerUseCase,
             onDismiss = { activePhotosSetup = null },
-            onPhotoAdded = {
+            onPhotosChanged = { msg ->
                 refreshTick++
-                onToast("Nuova foto staffaggio aggiunta al Vault CAS (SHA-256 verificato).")
+                onToast(msg)
             },
         )
     }
 
-    // 4. AlertDialog: Scheda PDF Globale Prodotto (Multi-page LaTeX style)
+    // 3b. AlertDialog: Modifica Metadati Piazzamento
+    editingSetup?.let { target ->
+        var phase by remember(target) { mutableStateOf(target.phaseCode) }
+        var origin by remember(target) { mutableStateOf(target.axisOrigin) }
+        var setupName by remember(target) { mutableStateOf(target.name) }
+        var minutes by remember(target) { mutableStateOf(target.estimatedMinutes.toString()) }
+        var approved by remember(target) { mutableStateOf(target.instructionsApproved) }
+        IndustrialAlertDialog(
+            title = "Modifica Piazzamento — ${target.phaseCode}",
+            icon = Icons.Outlined.Edit,
+            width = 480.dp,
+            onDismiss = { editingSetup = null },
+            footer = {
+                Spacer(Modifier.weight(1f))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SecondaryButton("Annulla", onClick = { editingSetup = null })
+                    PrimaryButton(
+                        text = "Salva Modifiche",
+                        icon = Icons.Outlined.Save,
+                        onClick = {
+                            scope.launch {
+                                val minVal = minutes.filter { it.isDigit() }.toIntOrNull() ?: target.estimatedMinutes
+                                setupUseCases.updateSetup(target.id, phase, origin, setupName, minVal, approved)
+                                refreshTick++
+                                editingSetup = null
+                                onToast("Piazzamento ${phase.uppercase()} aggiornato.")
+                            }
+                        },
+                    )
+                }
+            },
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    it.officina.desktopui.features.machines.FormField("Codice Fase (es. OP10)", phase, { phase = it }, Modifier.weight(1f), monospace = true)
+                    it.officina.desktopui.features.machines.FormField("Origine Assi (es. G54)", origin, { origin = it }, Modifier.weight(1f), monospace = true)
+                    it.officina.desktopui.features.machines.FormField("Tempo Setup (min)", minutes, { minutes = it }, Modifier.weight(1f), monospace = true)
+                }
+                it.officina.desktopui.features.machines.FormField("Descrizione Operazione", setupName, { setupName = it }, Modifier.fillMaxWidth())
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(OfficinaColors.SurfaceLow)
+                        .clickable { approved = !approved }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    androidx.compose.material3.Checkbox(checked = approved, onCheckedChange = { approved = it })
+                    Text("Scheda piazzamento verificata e approvata per la produzione", fontSize = 12.sp, color = OfficinaColors.TextPrimary)
+                }
+            }
+        }
+    }
+
+    // 3c. AlertDialog: Conferma Eliminazione Piazzamento
+    deletingSetup?.let { target ->
+        IndustrialAlertDialog(
+            title = "Elimina Piazzamento ${target.phaseCode}",
+            icon = Icons.Outlined.WarningAmber,
+            iconTint = OfficinaColors.DangerFg,
+            width = 430.dp,
+            onDismiss = { deletingSetup = null },
+            footer = {
+                Spacer(Modifier.weight(1f))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SecondaryButton("Annulla", onClick = { deletingSetup = null })
+                    DangerButton("Elimina Piazzamento", onClick = {
+                        scope.launch {
+                            setupUseCases.deleteSetup(target.id)
+                            refreshTick++
+                            deletingSetup = null
+                            onToast("Piazzamento ${target.phaseCode} eliminato.")
+                        }
+                    })
+                }
+            },
+        ) {
+            Text(
+                text = "Confermi l'eliminazione del piazzamento ${target.phaseCode} (${target.name}) e delle relative revisioni G-code?",
+                fontSize = 12.5.sp,
+                color = OfficinaColors.TextSecondary,
+                lineHeight = 19.sp,
+                modifier = Modifier.padding(16.dp),
+            )
+        }
+    }
+
+    // 4. AlertDialog: Scheda PDF Globale Prodotto (Multi-page A4 Vector + Real Export & Print)
     if (showPdfDialog) {
         ProductPdfSheetDialog(
             product = product,
+            companyName = companyName,
             setups = setups,
             setupUseCases = setupUseCases,
+            toolingUseCases = toolingUseCases,
+            pdfExportUseCases = pdfExportUseCases,
+            fileDialogUseCase = fileDialogUseCase,
+            systemFolderOpenerUseCase = systemFolderOpenerUseCase,
             onDismiss = { showPdfDialog = false },
             onToast = onToast,
         )
@@ -413,9 +523,9 @@ fun ProductSetupsScreen(
             product = product,
             setup = setup,
             toolingUseCases = toolingUseCases,
+            sparePartsModuleEnabled = sparePartsModuleEnabled,
             onDismiss = { activeToolingSetup = null },
             onOpenExplodedForTool = { toolId ->
-                activeToolingSetup = null
                 activeExplodedInitialToolId = toolId
                 activeExplodedSetup = setup
             },
@@ -428,20 +538,23 @@ fun ProductSetupsScreen(
     }
 
     // 8. AlertDialog: Esploso Tecnico & Parti di Ricambio direttamente dal Piazzamento
-    activeExplodedSetup?.let { setup ->
-        SetupExplodedViewDialog(
-            product = product,
-            setup = setup,
-            initialToolId = activeExplodedInitialToolId,
-            toolingUseCases = toolingUseCases,
-            sparePartsUseCases = sparePartsUseCases,
-            imagePickerUseCase = imagePickerUseCase,
-            onDismiss = {
-                activeExplodedSetup = null
-                activeExplodedInitialToolId = null
-            },
-            onToast = onToast,
-        )
+    if (sparePartsModuleEnabled) {
+        activeExplodedSetup?.let { setup ->
+            SetupExplodedViewDialog(
+                product = product,
+                setup = setup,
+                initialToolId = activeExplodedInitialToolId,
+                toolingUseCases = toolingUseCases,
+                sparePartsUseCases = sparePartsUseCases,
+                imagePickerUseCase = imagePickerUseCase,
+                dismissLabel = if (activeToolingSetup != null) "Torna alla Distinta" else "Chiudi",
+                onDismiss = {
+                    activeExplodedSetup = null
+                    activeExplodedInitialToolId = null
+                },
+                onToast = onToast,
+            )
+        }
     }
 }
 
@@ -464,11 +577,14 @@ private fun TableHeaderLabel(text: String, modifier: Modifier, alignEnd: Boolean
 @Composable
 private fun SetupRowView(
     setup: Setup,
+    sparePartsModuleEnabled: Boolean,
     onOpenPhotos: () -> Unit,
     onOpenPartProgram: () -> Unit,
     onOpenInstructions: () -> Unit,
     onOpenTooling: () -> Unit,
     onOpenExploded: () -> Unit,
+    onEditSetup: () -> Unit = {},
+    onDeleteSetup: () -> Unit = {},
     onSendToCnc: () -> Unit,
     onReceiveFromCnc: () -> Unit,
 ) {
@@ -499,6 +615,18 @@ private fun SetupRowView(
                     border = OfficinaColors.OutlineVariant,
                     monospace = true,
                 )
+                Icon(
+                    imageVector = Icons.Outlined.Edit,
+                    contentDescription = "Modifica piazzamento",
+                    tint = OfficinaColors.TextMuted,
+                    modifier = Modifier.size(14.dp).clickable(onClick = onEditSetup),
+                )
+                Icon(
+                    imageVector = Icons.Outlined.DeleteOutline,
+                    contentDescription = "Elimina piazzamento",
+                    tint = OfficinaColors.DangerFg,
+                    modifier = Modifier.size(14.dp).clickable(onClick = onDeleteSetup),
+                )
             }
             Text(
                 text = setup.name,
@@ -527,36 +655,21 @@ private fun SetupRowView(
         }
 
         // Col 3: Part-Program (senza nome file)
-        Column(modifier = Modifier.width(145.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            StatusBadge(
-                text = "REV ${setup.latestRevisionNumber.toString().padStart(3, '0')}",
-                fg = OfficinaColors.SuccessFg,
-                bg = OfficinaColors.SuccessBg,
-                border = OfficinaColors.SuccessBorder,
-                monospace = true,
-            )
+        Box(modifier = Modifier.width(145.dp)) {
             PrimaryButton(
                 text = "Apri Editor",
                 icon = Icons.Outlined.Code,
-                height = 28.dp,
+                height = 30.dp,
                 onClick = onOpenPartProgram,
             )
         }
 
         // Col 4: Istruzioni Operatore (senza nome file)
-        Column(modifier = Modifier.width(160.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            if (setup.instructionsApproved) {
-                StatusBadge(
-                    text = "Approvato ✓",
-                    fg = OfficinaColors.SuccessFg,
-                    bg = OfficinaColors.SuccessBg.copy(alpha = 0.6f),
-                    border = OfficinaColors.SuccessBorder,
-                )
-            }
+        Box(modifier = Modifier.width(160.dp)) {
             SecondaryButton(
                 text = "Apri Editor",
                 icon = Icons.Outlined.EditNote,
-                height = 28.dp,
+                height = 30.dp,
                 onClick = onOpenInstructions,
             )
         }
@@ -585,28 +698,30 @@ private fun SetupRowView(
                         color = OfficinaColors.TextPrimary,
                     )
                 }
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(OfficinaColors.PrimaryContainer)
-                        .border(1.dp, OfficinaColors.Primary.copy(alpha = 0.35f), RoundedCornerShape(4.dp))
-                        .clickable(onClick = onOpenExploded)
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.ZoomIn,
-                        contentDescription = "Esploso",
-                        tint = OfficinaColors.Primary,
-                        modifier = Modifier.size(13.dp),
-                    )
-                    Text(
-                        text = "Esploso",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = OfficinaColors.Primary,
-                    )
+                if (sparePartsModuleEnabled) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(OfficinaColors.PrimaryContainer)
+                            .border(1.dp, OfficinaColors.Primary.copy(alpha = 0.35f), RoundedCornerShape(4.dp))
+                            .clickable(onClick = onOpenExploded)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.ZoomIn,
+                            contentDescription = "Esploso",
+                            tint = OfficinaColors.Primary,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = "Esploso",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = OfficinaColors.Primary,
+                        )
+                    }
                 }
             }
         }

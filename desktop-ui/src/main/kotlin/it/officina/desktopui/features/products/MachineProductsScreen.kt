@@ -198,7 +198,8 @@ fun MachineProductsScreen(
     var refreshTick by remember { mutableStateOf(0) }
 
     var previewPhotoProduct by remember { mutableStateOf<Product?>(null) }
-    var saveFromCncProduct by remember { mutableStateOf<Product?>(null) }
+    var editingProduct by remember { mutableStateOf<Product?>(null) }
+    var deletingProduct by remember { mutableStateOf<Product?>(null) }
 
     var pagedResult by remember {
         mutableStateOf(PagedResult<Product>(emptyList(), 0, 0, pageSize))
@@ -211,13 +212,10 @@ fun MachineProductsScreen(
             filter = ProductFilter(
                 query = searchQuery,
                 onlyWithPhotos = filterMode == "PHOTOS",
-                onlyModifiedOnCnc = filterMode == "MODIFIED",
             ),
         )
         selectedRow = selectedRow.coerceIn(0, (pagedResult.items.size - 1).coerceAtLeast(0))
     }
-
-    val modifiedCount = pagedResult.items.count { it.badgeStatus == ProductBadgeStatus.MODIFIED_ON_CNC }
 
     val columns = remember(onOpenProduct) {
         listOf(
@@ -318,37 +316,32 @@ fun MachineProductsScreen(
                 }
             },
             GridColumn<Product>(
-                id = "status",
-                title = "STATO",
-                fixedWidth = 155.dp,
-            ) { row, _, _ ->
-                when (row.badgeStatus) {
-                    ProductBadgeStatus.EQUIPPED -> StatusBadge(
-                        text = "Attrezzato",
-                        fg = OfficinaColors.OnPrimaryFixed,
-                        bg = OfficinaColors.PrimaryFixed,
-                        border = OfficinaColors.Primary.copy(alpha = 0.25f),
-                    )
-                    ProductBadgeStatus.MODIFIED_ON_CNC -> StatusBadge(
-                        text = "↓ Modificato su CNC",
-                        fg = OfficinaColors.InfoFg,
-                        bg = OfficinaColors.InfoBg,
-                        border = OfficinaColors.InfoBorder,
-                        onClick = { saveFromCncProduct = row },
-                    )
-                    ProductBadgeStatus.NONE -> Text("—", fontSize = 12.sp, color = OfficinaColors.TextMuted)
-                }
-            },
-            GridColumn<Product>(
                 id = "actions",
                 title = "AZIONI",
-                fixedWidth = 104.dp,
+                fixedWidth = 158.dp,
                 alignment = GridAlignment.END,
             ) { row, isSelected, _ ->
-                if (isSelected) {
-                    PrimaryButton("Apri →", height = 30.dp, onClick = { onOpenProduct(row) })
-                } else {
-                    SecondaryButton("Apri →", height = 30.dp, onClick = { onOpenProduct(row) })
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Edit,
+                        contentDescription = "Modifica prodotto",
+                        tint = OfficinaColors.TextSecondary,
+                        modifier = Modifier.size(16.dp).clickable { editingProduct = row },
+                    )
+                    Icon(
+                        imageVector = Icons.Outlined.DeleteOutline,
+                        contentDescription = "Elimina prodotto",
+                        tint = OfficinaColors.DangerFg,
+                        modifier = Modifier.size(16.dp).clickable { deletingProduct = row },
+                    )
+                    if (isSelected) {
+                        PrimaryButton("Apri →", height = 28.dp, onClick = { onOpenProduct(row) })
+                    } else {
+                        SecondaryButton("Apri →", height = 28.dp, onClick = { onOpenProduct(row) })
+                    }
                 }
             },
         )
@@ -392,7 +385,6 @@ fun MachineProductsScreen(
                 var filterDropdownOpen by remember { mutableStateOf(false) }
                 val activeFilterLabel = when (filterMode) {
                     "PHOTOS" -> "Con foto staffaggio"
-                    "MODIFIED" -> "Da salvare da CNC ($modifiedCount)"
                     else -> "Tutti i prodotti"
                 }
                 Box {
@@ -423,10 +415,6 @@ fun MachineProductsScreen(
                         DropdownMenuItem(
                             text = { Text("Con foto staffaggio", fontSize = 12.sp) },
                             onClick = { filterMode = "PHOTOS"; cursor = null; filterDropdownOpen = false },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Da salvare da CNC ($modifiedCount)", fontSize = 12.sp, color = OfficinaColors.InfoFg, fontWeight = FontWeight.SemiBold) },
-                            onClick = { filterMode = "MODIFIED"; cursor = null; filterDropdownOpen = false },
                         )
                     }
                 }
@@ -548,26 +536,30 @@ fun MachineProductsScreen(
         )
     }
 
-    // AlertDialog: Salva Part-Program da CNC (FROM_CNC)
-    saveFromCncProduct?.let { prod ->
+    // AlertDialog: Modifica Prodotto
+    editingProduct?.let { target ->
+        var desc by remember(target) { mutableStateOf(target.description) }
+        var mat by remember(target) { mutableStateOf(target.rawMaterial) }
+        var cycle by remember(target) { mutableStateOf(target.cycleName) }
         IndustrialAlertDialog(
-            title = "Salva Part-Program da ${machine.id.value} — ${prod.code.value}",
-            icon = Icons.Outlined.Download,
-            width = 520.dp,
-            onDismiss = { saveFromCncProduct = null },
+            title = "Modifica Prodotto — ${target.code.value}",
+            icon = Icons.Outlined.Edit,
+            width = 480.dp,
+            onDismiss = { editingProduct = null },
             footer = {
                 Spacer(Modifier.weight(1f))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SecondaryButton("Annulla", onClick = { saveFromCncProduct = null })
+                    SecondaryButton("Annulla", onClick = { editingProduct = null })
                     PrimaryButton(
-                        text = "Salva da ${machine.id.value} (FROM_CNC)",
-                        icon = Icons.Outlined.Download,
+                        text = "Salva Modifiche",
+                        icon = Icons.Outlined.Save,
+                        enabled = desc.isNotBlank(),
                         onClick = {
                             scope.launch {
-                                productUseCases.saveModifiedFromCnc(prod.code)
+                                productUseCases.updateProduct(target.code, desc, mat, cycle)
                                 refreshTick++
-                                saveFromCncProduct = null
-                                onToast("${prod.primaryProgramName} storicizzato da ${machine.id.value} come nuova revisione.")
+                                editingProduct = null
+                                onToast("Prodotto ${target.code.value} aggiornato.")
                             }
                         },
                     )
@@ -575,37 +567,45 @@ fun MachineProductsScreen(
             },
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    text = "Su ${machine.id.value} è presente una versione modificata di ${prod.primaryProgramName} (salvata in macchina ${prod.modifiedOnCncTimestamp ?: "oggi alle 08:14"}).",
-                    fontSize = 12.5.sp,
-                    color = OfficinaColors.TextPrimary,
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(OfficinaColors.SurfaceLow)
-                        .border(1.dp, OfficinaColors.OutlineVariant, RoundedCornerShape(6.dp))
-                        .padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column {
-                        Text("Ultimo salvataggio su PC", fontSize = 11.sp, color = OfficinaColors.TextSecondary)
-                        Text("${prod.lastSavedLabel} • ${prod.primaryProgramName}", fontSize = 12.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold)
-                    }
-                    Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = null, tint = OfficinaColors.TextMuted)
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text("Da salvare da ${machine.id.value}", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = OfficinaColors.InfoFg)
-                        Text("${prod.modifiedOnCncTimestamp ?: "Oggi 08:14"} • ${prod.primaryProgramName}", fontSize = 12.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold)
-                    }
+                it.officina.desktopui.features.machines.FormField("Descrizione Prodotto", desc, { desc = it }, Modifier.fillMaxWidth())
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    it.officina.desktopui.features.machines.FormField("Materiale Grezzo", mat, { mat = it }, Modifier.weight(1f), monospace = true)
+                    it.officina.desktopui.features.machines.FormField("Ciclo Lavorazione", cycle, { cycle = it }, Modifier.weight(1f))
                 }
-                Text(
-                    text = "Storicizzando il file dal controllo numerico, la copia sul PC verrà aggiornata con quella provata in macchina come revisione immutabile.",
-                    fontSize = 11.5.sp,
-                    color = OfficinaColors.TextSecondary,
-                )
             }
+        }
+    }
+
+    // AlertDialog: Elimina Prodotto
+    deletingProduct?.let { target ->
+        IndustrialAlertDialog(
+            title = "Elimina Prodotto ${target.code.value}",
+            icon = Icons.Outlined.WarningAmber,
+            iconTint = OfficinaColors.DangerFg,
+            width = 440.dp,
+            onDismiss = { deletingProduct = null },
+            footer = {
+                Spacer(Modifier.weight(1f))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SecondaryButton("Annulla", onClick = { deletingProduct = null })
+                    DangerButton("Elimina Prodotto", onClick = {
+                        scope.launch {
+                            productUseCases.deleteProduct(target.code)
+                            refreshTick++
+                            deletingProduct = null
+                            onToast("Prodotto ${target.code.value} e relativi piazzamenti rimossi.")
+                        }
+                    })
+                }
+            },
+        ) {
+            Text(
+                text = "Confermi l'eliminazione definitiva di ${target.code.value} (${target.description}) e dei suoi ${target.setupCount} piazzamenti?",
+                fontSize = 12.5.sp,
+                color = OfficinaColors.TextSecondary,
+                lineHeight = 19.sp,
+                modifier = Modifier.padding(16.dp),
+            )
         }
     }
 }

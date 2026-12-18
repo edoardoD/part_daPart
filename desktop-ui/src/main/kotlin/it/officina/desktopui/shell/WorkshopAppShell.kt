@@ -27,11 +27,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import it.officina.desktopui.theme.OfficinaColors
+import it.officina.kernel.api.licensing.LicenseStatus
 import it.officina.kernel.api.model.RuntimeCapabilities
+import it.officina.kernel.api.model.WorkspaceEnvironmentMode
+import it.officina.kernel.api.model.WorkshopProfile
 
 enum class NavSection {
     MACHINES,
     TOOLING,
+    CUSTOMERS,
     LICENSING,
 }
 
@@ -46,10 +50,16 @@ enum class NavSection {
 fun WorkshopAppShell(
     activeSection: NavSection,
     runtimeCapabilities: RuntimeCapabilities,
+    workshopProfile: WorkshopProfile,
+    licenseStatus: LicenseStatus,
     assignedMachines: Int,
     maxMachines: Int,
     activeCncTransfers: Int,
+    customersModuleEnabled: Boolean,
     onSelectSection: (NavSection) -> Unit,
+    onOpenBackupExport: () -> Unit,
+    onOpenEnvironmentWizard: () -> Unit,
+    onQuickSwitchMode: (WorkspaceEnvironmentMode) -> Unit,
     headerContent: @Composable RowScope.() -> Unit,
     mainContent: @Composable BoxScope.() -> Unit,
 ) {
@@ -154,6 +164,15 @@ fun WorkshopAppShell(
                             collapsed = railCollapsed,
                             onClick = { onSelectSection(NavSection.TOOLING) },
                         )
+                        if (customersModuleEnabled) {
+                            NavRailItem(
+                                label = "Clienti & Analisi",
+                                icon = Icons.Outlined.Groups,
+                                selected = activeSection == NavSection.CUSTOMERS,
+                                collapsed = railCollapsed,
+                                onClick = { onSelectSection(NavSection.CUSTOMERS) },
+                            )
+                        }
                     }
                 }
 
@@ -177,6 +196,24 @@ fun WorkshopAppShell(
                         }
                     }
                     HorizontalDivider(thickness = 1.dp, color = OfficinaColors.OutlineVariant)
+                    NavRailItem(
+                        label = if (workshopProfile.activeMode == WorkspaceEnvironmentMode.DEMO_SHOWROOM) {
+                            "Ambiente: Demo"
+                        } else {
+                            "Ambiente: Officina"
+                        },
+                        icon = Icons.Outlined.SwapHoriz,
+                        selected = false,
+                        collapsed = railCollapsed,
+                        onClick = onOpenEnvironmentWizard,
+                    )
+                    NavRailItem(
+                        label = "Backup / Esporta",
+                        icon = Icons.Outlined.Backup,
+                        selected = false,
+                        collapsed = railCollapsed,
+                        onClick = onOpenBackupExport,
+                    )
                     NavRailItem(
                         label = "Licenza",
                         icon = Icons.Outlined.VerifiedUser,
@@ -222,11 +259,12 @@ fun WorkshopAppShell(
 
         // Bottom WorkshopStatusBar (30dp)
         HorizontalDivider(thickness = 1.dp, color = OfficinaColors.OutlineVariant)
+        val isDemo = workshopProfile.activeMode == WorkspaceEnvironmentMode.DEMO_SHOWROOM
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(30.dp)
-                .background(OfficinaColors.SurfaceContainer)
+                .background(if (isDemo) OfficinaColors.WarningBg else OfficinaColors.SurfaceContainer)
                 .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -239,46 +277,73 @@ fun WorkshopAppShell(
                     modifier = Modifier
                         .size(8.dp)
                         .clip(CircleShape)
-                        .background(OfficinaColors.SuccessFg),
+                        .background(if (isDemo) OfficinaColors.WarningFg else OfficinaColors.SuccessFg),
                 )
-                val statusLabel = when (runtimeCapabilities) {
-                    RuntimeCapabilities.STANDALONE_LOCAL -> "Modalità Locale SQLite • Vault CAS attivo"
-                    RuntimeCapabilities.LAN_DISTRIBUTED -> "LAN Connessa • Sync 8s fa"
+                val statusLabel = when {
+                    isDemo -> "SHOWROOM DEMO (Archivio Dimostrativo Isolato)"
+                    runtimeCapabilities == RuntimeCapabilities.STANDALONE_LOCAL -> {
+                        val name = workshopProfile.companyName.ifBlank { "Officina Reale" }
+                        "$name • SQLite & Vault CAS Locale"
+                    }
+                    else -> "LAN Connessa • Sync attivo"
                 }
                 Text(
                     text = statusLabel,
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = OfficinaColors.SuccessFg,
+                    color = if (isDemo) OfficinaColors.WarningFg else OfficinaColors.SuccessFg,
                 )
-                Text(
-                    text = "• Demo Offline-First",
-                    fontSize = 11.5.sp,
-                    color = OfficinaColors.TextSecondary,
-                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color.White.copy(alpha = 0.85f))
+                        .border(1.dp, if (isDemo) OfficinaColors.WarningBorder else OfficinaColors.OutlineVariant, RoundedCornerShape(4.dp))
+                        .clickable {
+                            val target = if (isDemo) {
+                                WorkspaceEnvironmentMode.PRODUCTION_WORKSPACE
+                            } else {
+                                WorkspaceEnvironmentMode.DEMO_SHOWROOM
+                            }
+                            onQuickSwitchMode(target)
+                        }
+                        .padding(horizontal = 7.dp, vertical = 1.dp),
+                ) {
+                    Text(
+                        text = if (isDemo) "Passa a Officina Reale →" else "Apri Showroom Demo",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isDemo) OfficinaColors.WarningFg else OfficinaColors.Primary,
+                    )
+                }
             }
 
             Text(
-                text = "Coda CNC: $activeCncTransfers ${if (activeCncTransfers == 1) "invio attivo" else "invii attivi"}",
+                text = "Coda CNC: $activeCncTransfers ${if (activeCncTransfers == 1) "trasferimento attivo" else "trasferimenti attivi"}",
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.Medium,
                 color = OfficinaColors.TextPrimary,
             )
 
+            val licenseHealthy = licenseStatus == LicenseStatus.ACTIVE || licenseStatus == LicenseStatus.TRIAL
+            val licenseColor = when (licenseStatus) {
+                LicenseStatus.ACTIVE, LicenseStatus.TRIAL -> OfficinaColors.PrimaryDark
+                LicenseStatus.GRACE_PERIOD -> OfficinaColors.WarningFg
+                LicenseStatus.EXPIRED, LicenseStatus.TAMPERED, LicenseStatus.UNLICENSED -> OfficinaColors.DangerFg
+            }
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(4.dp))
                     .background(OfficinaColors.Surface)
-                    .border(1.dp, OfficinaColors.OutlineVariant, RoundedCornerShape(4.dp))
+                    .border(1.dp, if (licenseHealthy) OfficinaColors.OutlineVariant else licenseColor, RoundedCornerShape(4.dp))
                     .clickable { onSelectSection(NavSection.LICENSING) }
                     .padding(horizontal = 8.dp, vertical = 2.dp),
             ) {
                 Text(
-                    text = "Licenza Active: $assignedMachines/$maxMachines Macchine",
+                    text = "Licenza ${licenseStatus.name}: $assignedMachines/$maxMachines Macchine",
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.SemiBold,
-                    color = OfficinaColors.PrimaryDark,
+                    color = licenseColor,
                 )
             }
         }

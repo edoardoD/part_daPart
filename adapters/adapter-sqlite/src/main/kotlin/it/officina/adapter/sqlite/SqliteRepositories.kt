@@ -5,6 +5,7 @@ import it.officina.adapter.sqlite.db.OfficinaDatabase
 import it.officina.kernel.api.licensing.*
 import it.officina.kernel.api.model.*
 import it.officina.kernel.api.ports.output.*
+import it.officina.mod.customers.*
 import it.officina.mod.spareparts.SparePartItem
 import it.officina.mod.spareparts.SparePartsRepositoryPort
 import it.officina.mod.tooling.*
@@ -14,17 +15,74 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
 
+data class ManagedSqliteDatabase(
+    val database: OfficinaDatabase,
+    val driver: java.io.Closeable,
+) : java.io.Closeable {
+
+    fun snapshotInto(destinationFilePath: String) {
+        val target = File(destinationFilePath)
+        target.parentFile?.mkdirs()
+        if (target.exists()) target.delete()
+        val sqlDriver = driver as? app.cash.sqldelight.db.SqlDriver
+        if (sqlDriver != null) {
+            val escaped = target.absolutePath.replace("'", "''")
+            sqlDriver.execute(null, "VACUUM INTO '$escaped';", 0)
+        }
+    }
+
+    override fun close() {
+        runCatching { driver.close() }
+    }
+}
+
 object SqliteDatabaseFactory {
-    fun create(dbFilePath: String): OfficinaDatabase {
+    fun createManaged(dbFilePath: String): ManagedSqliteDatabase {
         val file = File(dbFilePath)
         file.parentFile?.mkdirs()
         val existed = file.exists() && file.length() > 0L
         val driver = JdbcSqliteDriver("jdbc:sqlite:${file.absolutePath}")
+
+        // Crash-safe WAL journaling and foreign-key enforcement for industrial reliability
+        driver.execute(null, "PRAGMA journal_mode = WAL;", 0)
+        driver.execute(null, "PRAGMA synchronous = NORMAL;", 0)
+        driver.execute(null, "PRAGMA foreign_keys = ON;", 0)
+
+        val targetVersion = OfficinaDatabase.Schema.version
         if (!existed) {
             OfficinaDatabase.Schema.create(driver)
+            driver.execute(null, "PRAGMA user_version = $targetVersion;", 0)
+        } else {
+            val currentVersion = driver.executeQuery(
+                identifier = null,
+                sql = "PRAGMA user_version;",
+                mapper = { cursor ->
+                    app.cash.sqldelight.db.QueryResult.Value(
+                        if (cursor.next().value) cursor.getLong(0) ?: 0L else 0L,
+                    )
+                },
+                parameters = 0,
+            ).value
+
+            when {
+                currentVersion == 0L -> {
+                    driver.execute(null, "PRAGMA user_version = $targetVersion;", 0)
+                }
+                currentVersion < targetVersion -> {
+                    // Safety pre-migration backup before applying SQLDelight .sqm migrations
+                    runCatching {
+                        val preMigBackup = File(file.parentFile, "${file.name}.pre_v${targetVersion}.bak")
+                        file.copyTo(preMigBackup, overwrite = true)
+                    }
+                    OfficinaDatabase.Schema.migrate(driver, currentVersion, targetVersion)
+                    driver.execute(null, "PRAGMA user_version = $targetVersion;", 0)
+                }
+            }
         }
-        return OfficinaDatabase(driver)
+        return ManagedSqliteDatabase(OfficinaDatabase(driver), driver)
     }
+
+    fun create(dbFilePath: String): OfficinaDatabase = createManaged(dbFilePath).database
 
     fun createInMemory(): OfficinaDatabase {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
@@ -115,6 +173,24 @@ class SqliteMachineRepository(private val db: OfficinaDatabase) : MachineReposit
             endpoint_path = machine.endpointPath,
         )
         machine
+    }
+
+    override suspend fun delete(id: MachineId) = withContext(Dispatchers.IO) {
+        db.transaction {
+            val productCodes = q.selectProductCodesByMachine(id.value).executeAsList()
+            for (code in productCodes) {
+                val setupIds = q.selectSetupIdsByProduct(code).executeAsList()
+                for (setupId in setupIds) {
+                    q.deletePhotosBySetup(setupId)
+                    q.deleteRevisionsBySetup(setupId)
+                    q.deleteSetupToolAssignments(setupId)
+                    q.deleteSetupById(setupId)
+                }
+                q.deleteCustomerRequestsByProduct(code)
+                q.deleteProductByCode(code)
+            }
+            q.deleteMachineById(id.value)
+        }
     }
 
     override suspend fun countByStatus(): Map<MachineWorkerStatus, Int> = withContext(Dispatchers.IO) {
@@ -239,6 +315,20 @@ class SqliteProductRepository(private val db: OfficinaDatabase) : ProductReposit
         product
     }
 
+    override suspend fun delete(code: ProductCode) = withContext(Dispatchers.IO) {
+        db.transaction {
+            val setupIds = q.selectSetupIdsByProduct(code.value).executeAsList()
+            for (setupId in setupIds) {
+                q.deletePhotosBySetup(setupId)
+                q.deleteRevisionsBySetup(setupId)
+                q.deleteSetupToolAssignments(setupId)
+                q.deleteSetupById(setupId)
+            }
+            q.deleteCustomerRequestsByProduct(code.value)
+            q.deleteProductByCode(code.value)
+        }
+    }
+
     override suspend fun clearModifiedOnCncFlag(code: ProductCode, savedDateLabel: String) =
         withContext(Dispatchers.IO) {
             q.clearProductModifiedFlag(savedDateLabel, code.value)
@@ -336,6 +426,30 @@ class SqliteSetupRepository(private val db: OfficinaDatabase) : SetupRepositoryP
         setup
     }
 
+    override suspend fun deleteSetup(id: SetupId) = withContext(Dispatchers.IO) {
+        val existing = q.selectSetupById(id.value).executeAsOneOrNull()
+        db.transaction {
+            q.deletePhotosBySetup(id.value)
+            q.deleteRevisionsBySetup(id.value)
+            q.deleteSetupToolAssignments(id.value)
+            q.deleteSetupById(id.value)
+            if (existing != null) {
+                refreshProductSetupSummary(existing.product_code)
+            }
+        }
+    }
+
+    private fun refreshProductSetupSummary(productCode: String) {
+        val remaining = q.selectSetupsByProductPage(productCode, "", 100L, 0L).executeAsList()
+        val count = remaining.size.toLong()
+        val range = when {
+            remaining.isEmpty() -> ""
+            remaining.size == 1 -> "(${remaining.first().phase_code})"
+            else -> "(${remaining.first().phase_code}–${remaining.last().phase_code})"
+        }
+        q.updateProductSetupSummary(count, range, productCode)
+    }
+
     override suspend fun updateInstructions(
         setupId: SetupId,
         instructionsFileName: String,
@@ -377,6 +491,12 @@ class SqliteSetupRepository(private val db: OfficinaDatabase) : SetupRepositoryP
         val count = q.selectPhotosBySetup(photo.setupId.value).executeAsList().size
         q.updateSetupPhotoCount(count.toLong(), photo.setupId.value)
         photo
+    }
+
+    override suspend fun deletePhoto(setupId: SetupId, photoId: String) = withContext(Dispatchers.IO) {
+        q.deletePhotoById(photoId)
+        val count = q.selectPhotosBySetup(setupId.value).executeAsList().size
+        q.updateSetupPhotoCount(count.toLong(), setupId.value)
     }
 
     override suspend fun getLatestRevision(setupId: SetupId): PartProgramRevision? =
@@ -654,6 +774,11 @@ class SqliteSparePartsRepository(private val db: OfficinaDatabase) : SparePartsR
         part
     }
 
+    override suspend fun deleteSparePart(partId: String, toolId: String) = withContext(Dispatchers.IO) {
+        q.deleteSparePartById(partId)
+        q.updateToolLowStockCount(toolId)
+    }
+
     override suspend fun updateQuantity(partId: String, newAvailableQuantity: Int): SparePartItem? =
         withContext(Dispatchers.IO) {
             q.updateSparePartQty(newAvailableQuantity.toLong(), partId)
@@ -679,7 +804,13 @@ class SqliteLicenseRepository(private val db: OfficinaDatabase) : LicenseReposit
     private val json = Json { ignoreUnknownKeys = true }
 
     override suspend fun getCertificate(): LicenseCertificate = withContext(Dispatchers.IO) {
-        val row = q.selectCertificate().executeAsOne()
+        val row = q.selectCertificate().executeAsOneOrNull()
+        if (row == null) {
+            val defaultTrial = createDefaultTrialCertificate()
+            saveCertificateInternal(defaultTrial, System.currentTimeMillis())
+            return@withContext defaultTrial
+        }
+        val actualMachines = q.countMachinesFiltered("", "", 1L, "").executeAsOne().toInt()
         LicenseCertificate(
             productKey = row.product_key,
             status = LicenseStatus.valueOf(row.status),
@@ -688,7 +819,7 @@ class SqliteLicenseRepository(private val db: OfficinaDatabase) : LicenseReposit
             signatureVerified = row.signature_verified != 0L,
             antiRollbackClockOk = row.anti_rollback_clock_ok != 0L,
             expiresAtLabel = row.expires_at_label,
-            assignedMachines = row.assigned_machines.toInt(),
+            assignedMachines = if (row.status == LicenseStatus.TRIAL.name) actualMachines else row.assigned_machines.toInt(),
             maxMachines = row.max_machines.toInt(),
             requestCode = row.request_code,
             fullRequestCode = row.full_request_code,
@@ -699,6 +830,10 @@ class SqliteLicenseRepository(private val db: OfficinaDatabase) : LicenseReposit
 
     override suspend fun saveCertificate(certificate: LicenseCertificate) = withContext(Dispatchers.IO) {
         val existingLast = q.selectCertificate().executeAsOneOrNull()?.last_verified_epoch_ms ?: System.currentTimeMillis()
+        saveCertificateInternal(certificate, existingLast)
+    }
+
+    private fun saveCertificateInternal(certificate: LicenseCertificate, lastVerifiedEpochMs: Long) {
         q.upsertCertificate(
             product_key = certificate.productKey,
             status = certificate.status.name,
@@ -713,7 +848,37 @@ class SqliteLicenseRepository(private val db: OfficinaDatabase) : LicenseReposit
             full_request_code = certificate.fullRequestCode,
             modules_json = json.encodeToString(certificate.modules),
             last_synced_label = certificate.lastSyncedLabel,
-            last_verified_epoch_ms = existingLast,
+            last_verified_epoch_ms = lastVerifiedEpochMs,
+        )
+    }
+
+    private fun createDefaultTrialCertificate(): LicenseCertificate {
+        val now = java.time.Instant.now()
+        val expires = now.plusSeconds(30L * 24 * 3600)
+        val dateFmt = java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy").withZone(java.time.ZoneId.systemDefault())
+        val dateTimeFmt = java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm").withZone(java.time.ZoneId.systemDefault())
+        val actualMachines = q.countMachinesFiltered("", "", 1L, "").executeAsOne().toInt()
+        return LicenseCertificate(
+            productKey = "TRIAL-30GG-AVVIO",
+            status = LicenseStatus.TRIAL,
+            planName = "Trial Valutazione Officina (30 Giorni)",
+            signatureAlgorithm = "Ed25519 • Trial Locale",
+            signatureVerified = true,
+            antiRollbackClockOk = true,
+            expiresAtLabel = dateFmt.format(expires),
+            assignedMachines = actualMachines,
+            maxMachines = 3,
+            requestCode = "REQ-LOCAL",
+            fullRequestCode = "REQ-LOCAL-INIT",
+            modules = listOf(
+                ModuleEntitlement("kernel-dnc", "Kernel DNC, Piazzamenti & Attrezzi", true),
+                ModuleEntitlement("mod-spare-parts", "mod-spare-parts (Esploso & Ricambi)", true),
+                ModuleEntitlement("mod-customers", "mod-customers (Clienti & Analisi Domanda)", true),
+                ModuleEntitlement("mod-gcode-diff", "mod-gcode-diff (Storico & Diff G-Code)", true),
+                ModuleEntitlement("mod-barcode", "mod-barcode", false),
+                ModuleEntitlement("mod-erp-bridge", "mod-erp-bridge (Non incluso nel piano)", false),
+            ),
+            lastSyncedLabel = "Attivazione Trial ${dateTimeFmt.format(now)}",
         )
     }
 
@@ -792,4 +957,119 @@ class SqliteLicenseRepository(private val db: OfficinaDatabase) : LicenseReposit
     override suspend fun updateLastVerifiedEpochMs(epochMs: Long) = withContext(Dispatchers.IO) {
         q.updateLastVerifiedEpoch(epochMs)
     }
+}
+
+class SqliteCustomerRepository(private val db: OfficinaDatabase) : CustomerRepositoryPort {
+    private val q = db.officinaQueries
+
+    override suspend fun listCustomers(page: PageRequest, filter: CustomerFilter): PagedResult<Customer> =
+        withContext(Dispatchers.IO) {
+            val offset = decodeOffset(page.cursor)
+            val typeStr = filter.type?.name ?: ""
+            val total = q.countCustomersFiltered(filter.query, typeStr).executeAsOne().toInt()
+            val rows = q.selectCustomersPage(
+                query = filter.query,
+                type = typeStr,
+                limit = page.pageSize.toLong(),
+                offset = offset.toLong(),
+            ).executeAsList()
+            val items = rows.map { row ->
+                Customer(
+                    id = row.id,
+                    name = row.name,
+                    location = row.location,
+                    vatNumber = row.vat_number,
+                    type = CustomerType.valueOf(row.type),
+                    requestedProductCount = row.requested_product_count.toInt(),
+                )
+            }
+            buildPagedResult(items, total, offset, page.pageSize)
+        }
+
+    override suspend fun saveCustomer(customer: Customer): Customer = withContext(Dispatchers.IO) {
+        q.upsertCustomer(
+            id = customer.id,
+            name = customer.name,
+            location = customer.location,
+            vat_number = customer.vatNumber,
+            type = customer.type.name,
+        )
+        customer
+    }
+
+    override suspend fun listRequestsForProduct(
+        productCode: ProductCode,
+        page: PageRequest,
+    ): PagedResult<ProductCustomerRequest> = withContext(Dispatchers.IO) {
+        val offset = decodeOffset(page.cursor)
+        val total = q.countRequestsByProduct(productCode.value).executeAsOne().toInt()
+        val rows = q.selectRequestsByProductPage(
+            productCode = productCode.value,
+            limit = page.pageSize.toLong(),
+            offset = offset.toLong(),
+        ).executeAsList()
+        val items = rows.map { row ->
+            ProductCustomerRequest(
+                customerId = row.customer_id,
+                customerName = row.customer_name,
+                customerLocation = row.customer_location,
+                customerType = CustomerType.valueOf(row.customer_type),
+                productCode = ProductCode(row.product_code),
+                agreedPriceEur = row.agreed_price_eur,
+                customerPartCode = row.customer_part_code,
+                notes = row.notes,
+            )
+        }
+        buildPagedResult(items, total, offset, page.pageSize)
+    }
+
+    override suspend fun listProductDemandSummary(
+        page: PageRequest,
+        filter: DemandFilter,
+    ): PagedResult<ProductDemandSummary> = withContext(Dispatchers.IO) {
+        val offset = decodeOffset(page.cursor)
+        val multi = if (filter.onlyMultiCustomer) 1L else 0L
+        val internal = if (filter.onlyInternal) 1L else 0L
+        val total = q.countProductDemandSummary(filter.query, multi, internal).executeAsOne().toInt()
+        val rows = q.selectProductDemandSummaryPage(
+            query = filter.query,
+            onlyMultiCustomer = multi,
+            onlyInternal = internal,
+            limit = page.pageSize.toLong(),
+            offset = offset.toLong(),
+        ).executeAsList()
+        val items = rows.map { row ->
+            ProductDemandSummary(
+                productCode = ProductCode(row.product_code),
+                machineId = MachineId(row.machine_id),
+                productDescription = row.product_description,
+                customerCount = row.customer_count.toInt(),
+                externalCustomerCount = row.external_customer_count.toInt(),
+                hasInternalProduction = row.has_internal_production == 1L,
+                customerNamesSummary = row.customer_names_summary,
+            )
+        }
+        buildPagedResult(items, total, offset, page.pageSize)
+    }
+
+    override suspend fun saveProductRequest(
+        customerId: String,
+        productCode: ProductCode,
+        agreedPriceEur: Double,
+        customerPartCode: String,
+        notes: String,
+    ) = withContext(Dispatchers.IO) {
+        q.upsertProductCustomerRequest(
+            customer_id = customerId,
+            product_code = productCode.value,
+            agreed_price_eur = agreedPriceEur,
+            customer_part_code = customerPartCode,
+            notes = notes,
+        )
+    }
+
+    override suspend fun removeProductRequest(customerId: String, productCode: ProductCode) =
+        withContext(Dispatchers.IO) {
+            q.deleteProductCustomerRequest(customerId, productCode.value)
+        }
 }

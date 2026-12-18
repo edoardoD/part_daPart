@@ -11,6 +11,7 @@ dependencies {
     implementation(project(":kernel-api"))
     implementation(project(":modules-lego:mod-tooling"))
     implementation(project(":modules-lego:mod-spare-parts"))
+    implementation(project(":modules-lego:mod-customers"))
     implementation(libs.sqldelight.sqlite.driver)
     implementation(libs.sqldelight.coroutines)
     testImplementation(libs.kotlin.test)
