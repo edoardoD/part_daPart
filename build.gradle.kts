@@ -7,7 +7,13 @@ plugins {
     alias(libs.plugins.sqldelight) apply false
 }
 
+val resolvedAppVersion = (findProperty("appVersion") as? String)
+    ?.trim()
+    ?.removePrefix("v")
+    ?.takeIf { it.isNotBlank() }
+    ?: "1.0.0"
+
 allprojects {
     group = "it.officina.platform"
-    version = "0.1.0-embryo"
+    version = resolvedAppVersion
 }

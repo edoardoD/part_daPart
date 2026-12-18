@@ -1,0 +1,149 @@
+name: CI Verify & Multi-OS Release
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main, develop ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ci-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  verify-hexagonal-and-tests:
+    name: Verify Build, Unit/Integration Tests & Konsist Guardrails
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle Cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run full verification suite (including Konsist architectural tests)
+        run: ./gradlew check --console=plain
+
+  bump-and-tag:
+    name: Auto-Tag Semantic Version (Conventional Commits)
+    needs: verify-hexagonal-and-tests
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      new_tag: ${{ steps.tag_version.outputs.new_tag }}
+      version: ${{ steps.clean_version.outputs.version }}
+      changelog: ${{ steps.tag_version.outputs.changelog }}
+    steps:
+      - name: Checkout repository with full git history and tags
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Calculate SemVer bump and push tag
+        id: tag_version
+        uses: mathieudutour/github-tag-action@v7
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          tag_prefix: 'v'
+          initial_version: '1.0.0'
+          default_bump: 'false'
+          custom_release_rules: 'bug:patch:Bug Fixes'
+
+      - name: Derive numeric version for native installers
+        id: clean_version
+        if: steps.tag_version.outputs.new_tag != ''
+        env:
+          NEW_TAG: ${{ steps.tag_version.outputs.new_tag }}
+        run: |
+          echo "version=${NEW_TAG#v}" >> "$GITHUB_OUTPUT"
+
+  package-installers:
+    name: Package Native Installer (${{ matrix.label }})
+    needs: [ verify-hexagonal-and-tests, bump-and-tag ]
+    if: needs.bump-and-tag.outputs.new_tag != ''
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Windows .msi
+            os: windows-latest
+            task: packageMsi
+            artifact_name: OfficinaPlatform-Windows-MSI
+            artifact_path: app-desktop/build/compose/binaries/main/msi/*.msi
+            install_linux_deps: false
+          - label: macOS .dmg
+            os: macos-latest
+            task: packageDmg
+            artifact_name: OfficinaPlatform-macOS-DMG
+            artifact_path: app-desktop/build/compose/binaries/main/dmg/*.dmg
+            install_linux_deps: false
+          - label: Linux .deb
+            os: ubuntu-latest
+            task: packageDeb
+            artifact_name: OfficinaPlatform-Linux-DEB
+            artifact_path: app-desktop/build/compose/binaries/main/deb/*.deb
+            install_linux_deps: true
+    steps:
+      - name: Checkout tagged release commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.bump-and-tag.outputs.new_tag }}
+
+      - name: Setup JDK 17 (Temurin with jpackage)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Linux Debian packaging tools (fakeroot, dpkg, binutils)
+        if: matrix.install_linux_deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fakeroot dpkg binutils
+
+      - name: Setup Gradle Cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Package ${{ matrix.label }} (${{ needs.bump-and-tag.outputs.version }})
+        run: ./gradlew :app-desktop:${{ matrix.task }} -PappVersion=${{ needs.bump-and-tag.outputs.version }} --console=plain
+
+      - name: Upload ${{ matrix.label }} Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: ${{ matrix.artifact_path }}
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release (${{ needs.bump-and-tag.outputs.new_tag }})
+    needs: [ bump-and-tag, package-installers ]
+    if: needs.bump-and-tag.outputs.new_tag != ''
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all native installer artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create GitHub Release with installers
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.bump-and-tag.outputs.new_tag }}
+          name: OfficinaPlatform ${{ needs.bump-and-tag.outputs.new_tag }}
+          body: ${{ needs.bump-and-tag.outputs.changelog }}
+          files: release-assets/*
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

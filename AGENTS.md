@@ -26,7 +26,7 @@
 | Layer | Tecnologia | Dettaglio |
 |---|---|---|
 | Linguaggio | Kotlin Multiplatform (KMP) | `commonMain` puro per contratti e dominio; target `jvm` per Desktop/Engine/Server |
-| UI Desktop & Griglia | Compose Multiplatform + `compose-data-table` | Griglia tabellare industriale (`ui-grid`: sticky header, resize, keyboard nav, one-click edit, pagine), installer Windows `.msi` via CI (`windows-latest`) |
+| UI Desktop & Griglia | Compose Multiplatform + `compose-data-table` | Griglia tabellare industriale (`ui-grid`: sticky header, resize, keyboard nav, one-click edit, pagine), installer `.msi` / `.dmg` / `.deb` via CI multi-OS |
 | Backend / Gateway | Ktor Server (JVM, Stateless) | Gateway unico in LAN (REST + WebSocket + Streaming I/O + Licensing Gateway verso e-commerce) |
 | Database Centrale | PostgreSQL 16+ (con HikariCP) | Indici composti/GIN, *cursor pagination*, Change Feed commit-safe; schema SQL progettato dal maintainer |
 | File Vault Scalabile | `StorageBackend` (**CAS Sharded** / **MinIO S3**) | Percorsi logici in SQL; storage fisico sharded per SHA-256 (`aa/bb/hash`) per Part-Program, foto e schede setup |
@@ -35,7 +35,7 @@
 | Serializzazione & I/O | `kotlinx.serialization`, **`kotlinx-io`** | Zero `java.io.File` nel core condiviso; streaming puro chunked per foto, schede e Part-Program |
 | Licensing & Crittografia | **Ed25519** + Activation Gateway HTTP | Verifica firma 100% offline; chiave privata solo sull'e-commerce/provisioning esterno |
 | Comunicazione CNC | `jSerialComm` + Socket TCP + SMB/FTP | Actor/Worker isolato per singola macchina dietro `CncTransport` (estendibile a gateway Profibus) |
-| CI/CD & Load Test | GitHub Actions + Docker Compose + Testcontainers | Verify su Linux (`./gradlew check`), `.msi` su `windows-latest`, test multi-client `--scale machine-agent=50` |
+| CI/CD & Load Test | GitHub Actions + Docker Compose + Testcontainers | Verify su Linux (`./gradlew check`), auto-tag SemVer (Conventional Commits) + matrix `.msi`/`.dmg`/`.deb` su `main`, test multi-client `--scale machine-agent=50` |
 
 ---
 
@@ -120,7 +120,7 @@ officina-platform/
 ├── docs/
 │   └── adr/
 │       └── 0001-embryo-to-scaleup.md    ← 📌 Decisione vincolante Fase 1 Embrionale → Fase 2 Scale-Up
-├── .github/workflows/                   ← 🤖 CI/CD: verify Linux (`./gradlew check`) + release Windows `.msi` (`windows-latest`)
+├── .github/workflows/                   ← 🤖 CI/CD: verify (`./gradlew check`), auto-tag SemVer & release multi-OS (`.msi`, `.dmg`, `.deb`)
 ├── build-logic/                         ← 🛠️ Gradle Convention Plugins + Build Cache condivisa
 │
 ├── docker/                              ← 🐳 [FASE 2 SCALE-UP] OFFICINA VIRTUALE & LOAD TESTING
@@ -294,6 +294,22 @@ Nessuna feature critica è completa finché non supera i test nell'officina virt
 3. **📊 Step 1C — UI Desktop & App Avviabile (`ui-grid` / `desktop-ui` / `mod-tooling` / `mod-spare-parts` / `app-desktop`):**
    - Implementa le viste da [DESIGN.md](DESIGN.md) (`Macchine → Prodotti → Piazzamenti`, `Attrezzaggio + Ricambi + Esploso`, `Licenza`) su `ui-grid`, assemblate in `app-desktop` per demo immediate (zero server).
 
+### 🎯 Gate di Validazione Mercato & Go-To-Market (Obbligatorio prima della Fase 2)
+> **Regola operativa:** Nessuno sviluppo di `workshop-server`, PostgreSQL, MinIO, `machine-engine` o nuovi moduli `modules-lego` al buio finché l'Embrione (`app-desktop`) non è validato sul campo con officine reali.
+1. **📦 Pacchetto Demo Vendibile:**
+   - Mantenere `app-desktop` avviabile e pulito (`./gradlew check` + `DemoDataSeeder` realistico su `CNC-01`..`CNC-12`, `COD-4410`, foto staffaggio, note `OP10`/`OP20`).
+   - Supportare il **flusso demo da 7 minuti**: ricerca prodotto → piazzamento con foto/origini `G54`/`G55` → revisione Part-Program & `TO_CNC`/`FROM_CNC` → export/backup locale, più inserimento rapido al volo di un file `.nc`/foto reale dell'officina durante l'incontro.
+2. **📄 Offerta B2B "6 P" (1 pagina, orientata al valore):**
+   - **Persona:** Titolare / Capo Officina / Responsabile CAM di PMI meccanica (5–25 macchine CNC).
+   - **Problema:** Part-Program sparsi in cartelle/USB, versioni sovrascritte in macchina, fermi setup e know-how non documentato.
+   - **Promessa:** Storico Part-Program, revisioni immutabili e schede piazzamento con foto ricercabili in secondi, zero server da installare.
+   - **Piano & Prodotto:** Pilota 30 giorni con `app-desktop` standalone + importazione assistita dei primi 15–20 programmi/piazzamenti reali + affiancamento iniziale.
+   - **Prezzo:** Ticket B2B basato sul valore (Setup + Pilota); mai lavoro gratuito senza impegno scritto.
+3. **🤝 Validazione sul Campo (Primi 10 contatti reali):**
+   - 5 chiacchierate esplorative (15 min) sul problema prima della demo → 5 demo dal vivo con i loro casi d'uso → chiusura del **1° pilota pagato**.
+4. **🚦 Criteri di Sblocco per la Macro-Fase 2:**
+   - Passare alla Fase 2 solo quando almeno **2–3 officine pilota** usano regolarmente l'Embrione, emerge dal campo la richiesta ricorrente di **multi-postazione LAN / DB condiviso**, e sono noti i **protocolli CNC reali** e gli **eventuali moduli Lego** che i clienti sono disposti a pagare.
+
 ### 🚀 Macro-Fase 2: Scale-Up LAN (Post Validazione Mercato)
 4. **⚙️ Step 2A — Infrastruttura LAN & Sync (`adapter-postgres` / `adapter-vault-s3` / `workshop-server` / `machine-engine`):**
    - Implementa gli adapter sullo schema PostgreSQL del maintainer, MinIO/S3, Redis Pub/Sub, Gateway Licenze E-Commerce, Delta Sync commit-safe e driver CNC reali (`jSerialComm`/TCP/FTP/Profibus).
@@ -340,8 +356,10 @@ docker compose -f docker/docker-compose.yml pause workshop-server
 # [FASE 2 SCALE-UP] Avvio UI Desktop collegata a una macchina simulata
 ./gradlew :desktop-ui:run -PmachineId=CNC-01
 
-# Generazione installer Windows (.msi) — eseguita in CI su runner `windows-latest` (o PC Windows)
-./gradlew :app-desktop:packageMsi --build-cache
+# Generazione installer nativi (.msi su Windows, .dmg su macOS, .deb su Linux) — automatizzata su push a `main`
+./gradlew :app-desktop:packageMsi -PappVersion=1.0.0 --build-cache
+./gradlew :app-desktop:packageDmg -PappVersion=1.0.0 --build-cache
+./gradlew :app-desktop:packageDeb -PappVersion=1.0.0 --build-cache
 ```
 
 ---
