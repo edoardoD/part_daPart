@@ -106,7 +106,7 @@ fun WorkshopAppShell(
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.PrecisionManufacturing,
-                                    contentDescription = "Officina",
+                                    contentDescription = "Part da Part",
                                     tint = Color.White,
                                     modifier = Modifier.size(18.dp),
                                 )
@@ -114,14 +114,14 @@ fun WorkshopAppShell(
                             if (!railCollapsed) {
                                 Column {
                                     Text(
-                                        text = "Officina",
+                                        text = "Part da Part",
                                         fontSize = 17.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = OfficinaColors.PrimaryDark,
                                         lineHeight = 19.sp,
                                     )
                                     Text(
-                                        text = "CNC Platform",
+                                        text = "Part-Program CNC",
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = OfficinaColors.TextSecondary,

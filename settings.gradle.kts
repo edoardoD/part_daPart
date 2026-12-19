@@ -1,4 +1,4 @@
-rootProject.name = "officina-platform"
+rootProject.name = "part-da-part"
 
 pluginManagement {
     repositories {

@@ -76,7 +76,7 @@ fun FirstRunOnboardingDialog(
 
     IndustrialAlertDialog(
         title = if (step == OnboardingStep.CHOOSE_MODE) {
-            "Benvenuto in Officina CNC Platform — Configurazione Rapida"
+            "Benvenuto in Part da Part — Configurazione Rapida"
         } else {
             "Passo 2 di 2 (Opzionale) — Collega la Tua Prima Macchina CNC"
         },

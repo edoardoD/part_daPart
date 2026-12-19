@@ -210,10 +210,10 @@ fun main() {
 
         val windowTitle = when (profile.activeMode) {
             WorkspaceEnvironmentMode.DEMO_SHOWROOM ->
-                "Officina CNC Platform — Showroom Demo (Archivio Dimostrativo Isolato)"
+                "Part da Part — Showroom Demo (Archivio Dimostrativo Isolato)"
             WorkspaceEnvironmentMode.PRODUCTION_WORKSPACE -> {
                 val company = profile.companyName.ifBlank { "Archivio Officina" }
-                "Officina CNC Platform — $company"
+                "Part da Part — $company"
             }
         }
 

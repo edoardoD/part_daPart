@@ -41,15 +41,15 @@ object AppDataDirectoryResolver {
             os.contains("win") -> {
                 val localAppData = System.getenv("LOCALAPPDATA")?.takeIf { it.isNotBlank() }
                 if (localAppData != null) {
-                    File(localAppData, "OfficinaPlatform")
+                    File(localAppData, "PartDaPart")
                 } else {
-                    File(userHome, "AppData/Local/OfficinaPlatform")
+                    File(userHome, "AppData/Local/PartDaPart")
                 }
             }
-            os.contains("mac") -> File(userHome, "Library/Application Support/OfficinaPlatform")
+            os.contains("mac") -> File(userHome, "Library/Application Support/PartDaPart")
             else -> {
                 val xdg = System.getenv("XDG_DATA_HOME")?.takeIf { it.isNotBlank() }
-                if (xdg != null) File(xdg, "officina-platform") else File(userHome, ".local/share/officina-platform")
+                if (xdg != null) File(xdg, "part-da-part") else File(userHome, ".local/share/part-da-part")
             }
         }
     }
