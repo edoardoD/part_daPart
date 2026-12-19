@@ -50,10 +50,10 @@ compose.desktop {
         )
         nativeDistributions {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
-            packageName = "OfficinaPlatform"
+            packageName = "PartDaPart"
             packageVersion = resolvedPackageVersion
-            description = "Piattaforma Industriale Gestione Part-Program CNC, Piazzamenti & Attrezzaggio"
-            vendor = "Officina CNC Platform"
+            description = "Part da Part — Gestione Part-Program CNC, Piazzamenti & Attrezzaggio"
+            vendor = "Part da Part"
             // Essential JDK modules required at runtime by SQLite JDBC, Ed25519 JCA, and HTTP Licensing Gateway
             modules(
                 "java.sql",
@@ -63,15 +63,17 @@ compose.desktop {
                 "java.management",
             )
             windows {
-                menuGroup = "Officina CNC Platform"
+                menuGroup = "Part da Part"
                 shortcut = true
-                dirChooser = true
+                // Disabled for jpackage MSI to avoid WiX WixUIValidatePath custom action DLL errors (Error 1723);
+                // Windows distribution uses Inno Setup (installer/windows/PartDaPart.iss) with native dir chooser + VC++ check.
+                dirChooser = false
                 perUserInstall = true
-                // Stable Windows Installer UpgradeCode so future .msi releases upgrade in-place without losing SQLite/Vault data
+                // Stable Windows Installer UpgradeCode so future releases upgrade in-place without losing SQLite/Vault data
                 upgradeUuid = "7e4c9a12-83d1-4b6f-9c21-54a8d2e109f4"
             }
             macOS {
-                bundleID = "it.officina.platform.desktop"
+                bundleID = "it.partdapart.desktop"
             }
             linux {
                 shortcut = true

@@ -76,24 +76,27 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - label: Windows .msi
+          - label: Windows Setup .exe
             os: windows-latest
-            task: packageMsi
-            artifact_name: OfficinaPlatform-Windows-MSI
-            artifact_path: app-desktop/build/compose/binaries/main/msi/*.msi
+            task: createDistributable
+            artifact_name: PartDaPart-Windows-Setup
+            artifact_path: app-desktop/build/inno/output/PartDaPart-Setup-*.exe
             install_linux_deps: false
+            use_inno_setup: true
           - label: macOS .dmg
             os: macos-latest
             task: packageDmg
-            artifact_name: OfficinaPlatform-macOS-DMG
+            artifact_name: PartDaPart-macOS-DMG
             artifact_path: app-desktop/build/compose/binaries/main/dmg/*.dmg
             install_linux_deps: false
+            use_inno_setup: false
           - label: Linux .deb
             os: ubuntu-latest
             task: packageDeb
-            artifact_name: OfficinaPlatform-Linux-DEB
+            artifact_name: PartDaPart-Linux-DEB
             artifact_path: app-desktop/build/compose/binaries/main/deb/*.deb
             install_linux_deps: true
+            use_inno_setup: false
     steps:
       - name: Checkout tagged release commit
         uses: actions/checkout@v4
@@ -112,12 +115,39 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y fakeroot dpkg binutils
 
+      - name: Install Inno Setup 6 (Windows)
+        if: matrix.use_inno_setup
+        run: choco install innosetup --no-progress --yes
+
+      - name: Download Microsoft Visual C++ Redistributable x64 (Windows)
+        if: matrix.use_inno_setup
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "app-desktop/build/inno/redist" | Out-Null
+          Invoke-WebRequest -Uri "https://aka.ms/vs/17/release/vc_redist.x64.exe" -OutFile "app-desktop/build/inno/redist/vc_redist.x64.exe"
+          if (-not (Test-Path "app-desktop/build/inno/redist/vc_redist.x64.exe") -or (Get-Item "app-desktop/build/inno/redist/vc_redist.x64.exe").Length -lt 10000000) {
+            throw "Download di vc_redist.x64.exe fallito o incompleto"
+          }
+
       - name: Setup Gradle Cache
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Package ${{ matrix.label }} (${{ needs.bump-and-tag.outputs.version }})
+      - name: Build ${{ matrix.label }} (${{ needs.bump-and-tag.outputs.version }})
         shell: bash
         run: ./gradlew ":app-desktop:${{ matrix.task }}" "-PappVersion=${{ needs.bump-and-tag.outputs.version }}" --console=plain --stacktrace
+
+      - name: Compile Windows Setup (.exe) with Inno Setup 6
+        if: matrix.use_inno_setup
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            $iscc = (Get-Command iscc.exe -ErrorAction Stop).Source
+          }
+          & $iscc "/DMyAppVersion=${{ needs.bump-and-tag.outputs.version }}" "installer\windows\PartDaPart.iss"
+          if ($LASTEXITCODE -ne 0) {
+            throw "ISCC.exe exited with code $LASTEXITCODE"
+          }
 
       - name: Upload ${{ matrix.label }} Artifact
         uses: actions/upload-artifact@v4
@@ -142,7 +172,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.bump-and-tag.outputs.new_tag }}
-          name: OfficinaPlatform ${{ needs.bump-and-tag.outputs.new_tag }}
+          name: Part da Part ${{ needs.bump-and-tag.outputs.new_tag }}
           body: ${{ needs.bump-and-tag.outputs.changelog }}
           files: release-assets/*
           fail_on_unmatched_files: true
